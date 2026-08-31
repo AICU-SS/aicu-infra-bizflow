@@ -1,0 +1,86 @@
+version: "3.9"
+
+# BizFlow 中间件三件套：PostgreSQL 16、Redis 7、EMQX
+# Go 服务不在容器内运行；本机 Windows 启动后通过 127.0.0.1:<port> 访问
+services:
+  # PostgreSQL 16：业务主库
+  # 首次启动会自动执行 /docker-entrypoint-initdb.d/*.sql（挂载 init.sql）
+  postgres:
+    image: postgres:16-alpine
+    container_name: bizflow-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PG_DB:-bizflow}
+      POSTGRES_USER: ${PG_USER:-bizflow}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-bizflow123}
+      TZ: Asia/Shanghai
+    ports:
+      - "${PG_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-bizflow} -d ${PG_DB:-bizflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Redis 7：UI缓存、nonce防重放、分布式锁
+  redis:
+    image: redis:7-alpine
+    container_name: bizflow-redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --requirepass ${REDIS_PASSWORD:-bizflow123}
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-bizflow123}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # EMQX：MQTT Broker
+  # Dashboard: http://127.0.0.1:18083  账号 admin / ${EMQX_DASH_PWD:-public}
+  emqx:
+    image: emqx/emqx:5.7
+    container_name: bizflow-emqx
+    restart: unless-stopped
+    environment:
+      EMQX_NODE__NAME: emqx@127.0.0.1
+      EMQX_LISTENERS__TCP__DEFAULT__BIND: 0.0.0.0:1883
+      EMQX_DASHBOARD__DEFAULT_USERNAME: admin
+      EMQX_DASHBOARD__DEFAULT_PASSWORD: ${EMQX_DASH_PWD:-public}
+      TZ: Asia/Shanghai
+    ports:
+      - "${MQTT_PORT:-1883}:1883"      # MQTT TCP
+      - "8083:8083"                     # MQTT WebSocket（可选）
+      - "18083:18083"                   # Dashboard
+    volumes:
+      - emqx_data:/opt/emqx/data
+      - emqx_log:/opt/emqx/log
+      - emqx_etc:/opt/emqx/etc
+    healthcheck:
+      test: ["CMD", "/opt/emqx/bin/emqx", "ctl", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+volumes:
+  pg_data:
+    name: bizflow-pg-data
+  redis_data:
+    name: bizflow-redis-data
+  emqx_data:
+    name: bizflow-emqx-data
+  emqx_log:
+    name: bizflow-emqx-log
+  emqx_etc:
+    name: bizflow-emqx-etc

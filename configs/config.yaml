@@ -1,0 +1,36 @@
+app:
+  name: bizflow
+  env: dev
+  port: 8080
+  node_id: 1
+
+postgres:
+  host: 127.0.0.1
+  port: 5432
+  user: bizflow
+  password: bizflow123     # 与 deploy/.env PG_PASSWORD 对齐
+  dbname: bizflow
+  sslmode: disable
+  max_open_conns: 50
+  max_idle_conns: 10
+
+redis:
+  addr: 127.0.0.1:6379
+  password: bizflow123     # 与 deploy/.env REDIS_PASSWORD 对齐（第一阶段需要 nonce 防重放）
+  db: 0
+  ui_cache_ttl: 5m
+
+mqtt:
+  broker: tcp://127.0.0.1:1883
+  client_id: bizflow-server
+  username: ""
+  password: ""
+  qos: 1
+
+jwt:
+  secret: change-me-in-prod
+  expire: 24h
+
+log:
+  level: info
+  encoding: console

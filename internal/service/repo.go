@@ -121,9 +121,17 @@ func (r *TraceFlowRepo) GetByBizFlowID(ctx context.Context, bizFlowID string) (*
 	return &t, err
 }
 
-// UpdateStep 状态机推进
-func (r *TraceFlowRepo) UpdateStep(ctx context.Context, flowID int64, status string, step int) error {
-	return r.db.WithContext(ctx).Model(&model.TraceFlow{}).
-		Where("flow_id = ?", flowID).
-		Updates(map[string]any{"biz_step": step, "status": status, "update_time": gorm.Expr("NOW()")}).Error
+// UpdateStep 状态机推进（CAS：必须从期望步 expectStep 才能推进，防并发重复推进）
+// RowsAffected=0 说明当前行 biz_step 已不等于 expectStep（被其他请求先推进），返回 ErrStepConflict。
+func (r *TraceFlowRepo) UpdateStep(ctx context.Context, flowID int64, expectStep, step int, status string) error {
+	res := r.db.WithContext(ctx).Model(&model.TraceFlow{}).
+		Where("flow_id = ? AND biz_step = ?", flowID, expectStep).
+		Updates(map[string]any{"biz_step": step, "status": status, "update_time": gorm.Expr("NOW()")})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrStepConflict
+	}
+	return nil
 }

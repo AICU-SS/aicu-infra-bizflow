@@ -48,20 +48,26 @@ func NewMQTTService(
 	}
 }
 
-// Subscribe 订阅所有 MQTT 主题，启动消费（非阻塞）
-func (s *MQTTService) Subscribe() {
+// Subscribe 订阅所有 MQTT 主题，启动消费（非阻塞）。
+// P1-4 修复：不再 panic，返回首个订阅错误由调用方（main）决定重试策略。
+// 注意：paho AutoReconnect 在断线重连后会重放已订阅 topic，此处重试只覆盖"启动时 broker 未就绪"。
+func (s *MQTTService) Subscribe() error {
 	topics := map[string]byte{
 		"bizflow/cashier/+/confirm":  1,
 		"bizflow/cashier/+/status":   1,
 		"bizflow/cashier/+/abnormal": 1,
 	}
+	var firstErr error
 	for t, q := range topics {
 		tok := s.cli.Subscribe(t, q, s.onMessage)
 		tok.Wait()
 		if tok.Error() != nil {
-			panic(fmt.Sprintf("mqtt subscribe %s failed: %v", t, tok.Error()))
+			if firstErr == nil {
+				firstErr = fmt.Errorf("mqtt subscribe %s failed: %w", t, tok.Error())
+			}
 		}
 	}
+	return firstErr
 }
 
 // onMessage 通用消息分发

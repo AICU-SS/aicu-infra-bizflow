@@ -1,12 +1,13 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"bizflow/internal/engine"
+	"bizflow/internal/service"
 )
 
 // DeviceInitHandler 设备初始化 HTTP 接口（豆包定稿：init 走 HTTP，confirm 等走 MQTT）
@@ -44,13 +45,14 @@ func (h *DeviceInitHandler) Init(c *gin.Context) {
 		Operator:    req.Operator,
 	})
 	if err != nil {
-		msg := err.Error()
-		// merged 租户拦截、设备未绑定 → 403 语义
-		if strings.Contains(msg, "merged") || strings.Contains(msg, "not bound") || strings.Contains(msg, "not active") {
-			c.JSON(http.StatusForbidden, gin.H{"error": msg})
+		// P1-5 修复：哨兵错误 errors.Is 判断 → 403 语义（禁止字符串匹配，文案变更不影响映射）
+		if errors.Is(err, service.ErrDeviceNotBound) ||
+			errors.Is(err, service.ErrTenantMerged) ||
+			errors.Is(err, service.ErrTenantNotActive) {
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": msg})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

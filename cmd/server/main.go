@@ -4,6 +4,7 @@ import (
 	"flag"
 	"log"
 	"strconv"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -70,8 +71,18 @@ func main() {
 	cashier := service.NewCashierEngine(pgDB, sf, sm, tenantRouter, hookChain)
 
 	// MQTT 消费（confirm/status/abnormal；验签 + nonce 防重放）
+	// P1-4 修复：订阅失败不再崩溃退出；broker 晚启动场景最多重试 10 次 × 3s
 	mqttSvc := service.NewMQTTService(pgDB, rdb, mqttCli, cashier)
-	mqttSvc.Subscribe()
+	const mqttSubscribeMaxRetry = 10
+	for attempt := 1; ; attempt++ {
+		if err := mqttSvc.Subscribe(); err == nil {
+			break
+		} else if attempt >= mqttSubscribeMaxRetry {
+			logger.Fatal("mqtt subscribe failed after retries", zap.Error(err))
+		}
+		logger.Warn("mqtt subscribe failed, retrying", zap.Int("attempt", attempt), zap.Error(err))
+		time.Sleep(3 * time.Second)
+	}
 
 	// service 层查询（DB 真值，不信任前端）
 	traceSvc := service.NewTraceService(pgDB)

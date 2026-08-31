@@ -78,10 +78,13 @@ func (m *mockFlowRepo) GetByBizFlowID(_ context.Context, bid string) (*model.Tra
 	return v, nil
 }
 
-func (m *mockFlowRepo) UpdateStep(_ context.Context, flowID int64, status string, step int) error {
-	m.steps = append(m.steps, stepUpdate{flowID: flowID, step: step, status: status})
+func (m *mockFlowRepo) UpdateStep(_ context.Context, flowID int64, expectStep, step int, status string) error {
 	for _, t := range m.byBiz {
 		if t.FlowID == flowID {
+			if t.BizStep != expectStep {
+				return ErrStepConflict
+			}
+			m.steps = append(m.steps, stepUpdate{flowID: flowID, step: step, status: status})
 			t.BizStep = step
 			t.Status = status
 			return nil

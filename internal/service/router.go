@@ -24,11 +24,12 @@ var _ engine.TenantRouter = (*TenantRouterImpl)(nil)
 
 // CurrentTenantByDevice 取设备当前归属（device_tenant_bind 单设备单条）
 // 同时校验 tenant.merge_status != 'merged'，已合并租户禁止新建交易
+// 错误全部返回哨兵（ErrDeviceNotBound / ErrTenantMerged / ErrTenantNotActive），handler 用 errors.Is 判断
 func (r *TenantRouterImpl) CurrentTenantByDevice(ctx context.Context, deviceID string) (int64, error) {
 	var bind model.DeviceTenantBind
 	if err := r.db.WithContext(ctx).Where("device_id = ?", deviceID).First(&bind).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return 0, fmt.Errorf("device %s not bound to any tenant", deviceID)
+			return 0, fmt.Errorf("%w: device %s", ErrDeviceNotBound, deviceID)
 		}
 		return 0, err
 	}
@@ -37,10 +38,10 @@ func (r *TenantRouterImpl) CurrentTenantByDevice(ctx context.Context, deviceID s
 		return 0, err
 	}
 	if t.MergeStatus == "merged" {
-		return 0, fmt.Errorf("tenant %d merged, new transaction forbidden", bind.TenantID)
+		return 0, fmt.Errorf("%w: tenant %d", ErrTenantMerged, bind.TenantID)
 	}
 	if t.Status != "active" {
-		return 0, fmt.Errorf("tenant %d not active (status=%s)", bind.TenantID, t.Status)
+		return 0, fmt.Errorf("%w: tenant %d (status=%s)", ErrTenantNotActive, bind.TenantID, t.Status)
 	}
 	return bind.TenantID, nil
 }

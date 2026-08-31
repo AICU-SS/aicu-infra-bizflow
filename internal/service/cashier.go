@@ -3,15 +3,21 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"bizflow/internal/engine"
 	"bizflow/internal/id"
 	"bizflow/internal/model"
 )
+
+// errClientReqConflict 事务内部回滚信号：并发重复请求命中唯一索引时使用。
+// 不是对外业务错误，仅用于 InitFlow 事务内控制流，外部用 errors.Is 识别后转幂等查询兜底。
+var errClientReqConflict = errors.New("client_req_id already exists (concurrent retry)")
 
 // CashierEngineImpl 收银引擎实现
 type CashierEngineImpl struct {
@@ -76,15 +82,35 @@ func (e *CashierEngineImpl) InitFlow(ctx context.Context, req engine.InitFlowReq
 			ClientReqID:  req.ClientReqID,
 			SnapshotTime: time.Now(),
 		}
-		return tx.Create(m).Error
+		// P1-1 幂等原子化：依赖 idx_biz_flow_map_client 唯一索引做并发兜底。
+		// 先查后插的非原子窗口（两个并发请求都查不到）由 ON CONFLICT DO NOTHING 兜住：
+		// 后到者 RowsAffected=0 → 回滚本次 trace_flow，转外层幂等查询返回既有记录。
+		res := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "client_req_id"}, {Name: "device_id"}},
+			DoNothing: true,
+		}).Create(m)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return errClientReqConflict
+		}
+		return nil
 	})
+	if errors.Is(err, errClientReqConflict) {
+		// 并发下另一请求已落库：查回既有记录，返回同一个 biz_flow_id（幂等语义）
+		if existing, e2 := e.mapRepo.GetByClientReq(ctx, req.ClientReqID, req.DeviceID); e2 == nil {
+			return existing.BizFlowID, nil
+		}
+		return "", err
+	}
 	if err != nil {
 		return "", err
 	}
 	return bizFlowID, nil
 }
 
-// AdvanceStep 状态机推进（防乱序）
+// AdvanceStep 状态机推进（防乱序 + CAS 防并发重复推进）
 func (e *CashierEngineImpl) AdvanceStep(ctx context.Context, bizFlowID string, toStep int) error {
 	tf, err := e.flowRepo.GetByBizFlowID(ctx, bizFlowID)
 	if err != nil {
@@ -93,7 +119,7 @@ func (e *CashierEngineImpl) AdvanceStep(ctx context.Context, bizFlowID string, t
 	if !e.sm.CanTransition(tf.BizStep, toStep) {
 		return errors.New("invalid step transition")
 	}
-	return e.flowRepo.UpdateStep(ctx, tf.FlowID, stepToStatus(toStep), toStep)
+	return e.flowRepo.UpdateStep(ctx, tf.FlowID, tf.BizStep, toStep, stepToStatus(toStep))
 }
 
 // Complete 主库落库完成 + 异步触发 HookChain（不阻塞主流程）
@@ -103,10 +129,32 @@ func (e *CashierEngineImpl) Complete(ctx context.Context, bizFlowID string) erro
 	}
 	if e.hookChain != nil {
 		go func() {
-			_ = e.hookChain.Run(context.Background(), bizFlowID) // 异步，异常由 hook 内部落 work_order
+			// P1-3 修复：goroutine 必须 recover，任何 hook panic 都不能崩掉整个服务
+			defer func() {
+				if r := recover(); r != nil {
+					e.writeHookPanicWO(bizFlowID, r)
+				}
+			}()
+			_ = e.hookChain.Run(context.Background(), bizFlowID) // 异常由 hook 内部落 work_order
 		}()
 	}
 	return nil
+}
+
+// writeHookPanicWO 钩子链 panic 兜底：落 work_order 留痕，服务不退出
+func (e *CashierEngineImpl) writeHookPanicWO(bizFlowID string, r any) {
+	if e.db == nil {
+		return // 测试场景/DB 不可用时降级：不落库，不 panic
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wo := &model.WorkOrder{
+		BizFlowID: bizFlowID,
+		OrderType: "hook_panic",
+		Status:    "open",
+		Content:   fmt.Sprintf("hook chain panic: %v", r),
+	}
+	_ = e.db.WithContext(ctx).Create(wo).Error
 }
 
 func stepToStatus(step int) string {

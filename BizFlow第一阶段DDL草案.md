@@ -1,7 +1,7 @@
 # BizFlow 第一阶段 DDL 草案（交豆包审）
 
 > 草案方：Trae　审核方：豆包
-> 依据：[BizFlow第一阶段开工最终定稿.md](file:///e:/code/bscode/BizFlow第一阶段开工最终定稿.md)
+> 依据：[BizFlow第一阶段开工最终定稿.md](./BizFlow第一阶段开工最终定稿.md)
 > 数据库：PostgreSQL　命名：snake_case
 > 红线：基础表冻结不可改；扩展表承载租户/合并/权限维度。
 

@@ -1,7 +1,7 @@
 # BizFlow 第一阶段 biz_flow_id 与 MQTT 协议草案（交豆包审）
 
 > 草案方：Trae　审核方：豆包
-> 依据：[BizFlow第一阶段开工最终定稿.md](file:///e:/code/bscode/BizFlow第一阶段开工最终定稿.md)
+> 依据：[BizFlow第一阶段开工最终定稿.md](./BizFlow第一阶段开工最终定稿.md)
 > 重点评审项（豆包 D6）：幂等、报文防篡改
 
 ---

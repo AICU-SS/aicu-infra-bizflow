@@ -1,7 +1,7 @@
 # BizFlow 第一阶段 RBAC 模型草案（交豆包审）
 
 > 草案方：Trae　审核方：豆包
-> 依据：[BizFlow第一阶段开工最终定稿.md](file:///e:/code/bscode/BizFlow第一阶段开工最终定稿.md)
+> 依据：[BizFlow第一阶段开工最终定稿.md](./BizFlow第一阶段开工最终定稿.md)
 > 重点：解 B4（JWT 单 role_code）vs B5（一用户多租户多角色）张力
 
 ---

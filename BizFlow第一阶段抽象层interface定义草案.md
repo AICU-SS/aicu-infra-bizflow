@@ -1,7 +1,7 @@
 # BizFlow 第一阶段 抽象层 interface 定义草案（交豆包审）
 
 > 草案方：Trae　审核方：豆包
-> 对应代码：[internal/engine/](file:///e:/code/bscode/internal/engine)
+> 对应代码：[internal/engine/](./internal/engine/)
 > 依据：总方案第 2.2 节「通用业务抽象层」
 
 ---

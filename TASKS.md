@@ -26,7 +26,7 @@
 | T2 | README/LICENSE/TASKS 归位三件套 | agent | ✅ 已完成 | 定位声明 + Apache 2.0 + 本文件 |
 | T3 | **Go 工具链上云后编译 + 跑通现有测试**（作者原话："go 工具后期我上云"） | 用户（上云）/ agent（验证） | ✅ 已完成（2026-10-19 云端执行） | `go build ./...` 0 报错；`go test ./...` 退出码 0（全绿）——`internal/service` 有实测用例 PASS，其余 11 包无测试文件；go.mod `go 1.26.7` 经 `GOTOOLCHAIN=auto` 自动下载满足。结果已回写本表 ✅ |
 | T4 | 轻量见证（第二阶段）：云端哈希链校验 + 对账举证口协议草案 | agent | ✅ 已完成（2026-10-19 云端起草） | 产出协议草案文档 `docs/第二阶段轻量见证-云端哈希链校验与对账举证口协议草案.md`：对齐 cane C1–C6（cane_cloud_fn 三类结论 / cane_verify 公钥表 / nonce 窗口），定义云端哈希链校验（`device_ledger_anchor` 链锚点）+ 对账举证口（CONFIRMED/ABSENT/PENDING + proof 举证包）+ 验签层三层；**不改商超适配方向**、不破本仓红线（biz_flow_map 只增不改、历史不动、JWT 不含 tenant、HMAC 不降级）；诚实标注草案 / HMAC 占位 / PC 雏形状态。结果已回写本表 🟡 | 产出协议草案文档；**不改商超适配方向** |
-| T5 | 追溯修复：文档引用 `e:/code/bscode/` 改为仓内相对路径或显式标注外部依赖 | agent | ⬜ 未开始 | 无盘符死链 |
+| T5 | 追溯修复：文档引用 `e:/code/bscode/` 改为仓内相对路径或显式标注外部依赖 | agent | ✅ 已完成（2026-10-19） | 6 份第一阶段文档的 6 处 `file:///e:/code/bscode/...` 交叉引用改为仓内相对路径（`./XXX.md` / `./internal/...`）；README §已知差距#5 标注已修复；无盘符死链 |
 | T6 | 与 cane-sdk 的记录格式对齐（共享主仓记录格式规范，规范落地后执行） | agent | ⏳ 阻塞于主仓方向 A | 两仓用同一字段级规范 |
 
 ## 4. 交互协议

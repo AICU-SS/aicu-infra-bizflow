@@ -95,7 +95,13 @@ func main() {
 	transaction := handler.NewTransactionHandler(querySvc)
 	deviceInit := handler.NewDeviceInitHandler(cashier)
 
-	engine := router.New(logger, cfg.JWT.Secret, tenantLoader, health, trace, authHandler, transaction, deviceInit)
+	// 见证链：对账举证口 + 链路摄入（T4 落地）
+	reconcileSvc := service.NewReconcileService(pgDB)
+	ingestSvc := service.NewLedgerIngestService(pgDB)
+	secretRepo := service.NewDeviceSecretRepo(pgDB)
+	reconcileHandler := handler.NewReconcileHandler(reconcileSvc, ingestSvc, secretRepo)
+
+	engine := router.New(logger, cfg.JWT.Secret, tenantLoader, health, trace, authHandler, transaction, deviceInit, reconcileHandler)
 
 	logger.Info("server starting", zap.Int("port", cfg.App.Port))
 	if err := engine.Run(":" + strconv.Itoa(cfg.App.Port)); err != nil {

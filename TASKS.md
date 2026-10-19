@@ -16,7 +16,7 @@
 | 与 cane-sdk 端到端联调 | 🟡 自报通过，**AICU 侧未复核** | `docs/本地验证记录.md` |
 | Go 编译/测试 | ✅ 已验证（2026-10-19 云端） | `go build ./...` 0 报错；`go test ./...` 全绿（仅 `internal/service` 有实测用例并 PASS，其余 11 包 `[no test files]`）；go.mod 要求 `go 1.26.7`，本地原装 1.21.4，由 `GOTOOLCHAIN=auto` 自动下载 go1.26.7 满足 |
 | README + LICENSE + TASKS | ✅ 本轮完成 | 本仓三件套 |
-| 见证链对齐 | 🟡 草案已完成（待实现） | T4 协议草案产出（`docs/第二阶段轻量见证-云端哈希链校验与对账举证口协议草案.md`）；bizflow 侧暂无链式哈希库/对账端点，编码落地待本仓红线评审 + 主仓不越界确认 |
+| 见证链对齐 | 🟢 草案完成 + 编码部分落地（2026-10-19 云端） | T4 协议草案产出；**编码落地已推进**：对账举证端点 `POST /api/reconcile/query` + 链路摄入端点 `POST /api/ledger/ingest` + `cane_verify` 公钥验签层 + `LedgerIngestService` 续链/断链（见 `docs/T4-落地实现设计.md`）；纯 Go 编译 + 单测全绿（service 15 例 / ledger 8 例）；真机 cane↔bizflow 端到端联调待作者在本地（Windows+Docker）执行 |
 
 ## 3. 任务清单
 
@@ -25,7 +25,7 @@
 | T1 | 保留仓内九份定稿文档为理解依据，不随归位删除 | — | ✅ 已完成 | 文档在仓 |
 | T2 | README/LICENSE/TASKS 归位三件套 | agent | ✅ 已完成 | 定位声明 + Apache 2.0 + 本文件 |
 | T3 | **Go 工具链上云后编译 + 跑通现有测试**（作者原话："go 工具后期我上云"） | 用户（上云）/ agent（验证） | ✅ 已完成（2026-10-19 云端执行） | `go build ./...` 0 报错；`go test ./...` 退出码 0（全绿）——`internal/service` 有实测用例 PASS，其余 11 包无测试文件；go.mod `go 1.26.7` 经 `GOTOOLCHAIN=auto` 自动下载满足。结果已回写本表 ✅ |
-| T4 | 轻量见证（第二阶段）：云端哈希链校验 + 对账举证口协议草案 | agent | ✅ 已完成（2026-10-19 云端起草） | 产出协议草案文档 `docs/第二阶段轻量见证-云端哈希链校验与对账举证口协议草案.md`：对齐 cane C1–C6（cane_cloud_fn 三类结论 / cane_verify 公钥表 / nonce 窗口），定义云端哈希链校验（`device_ledger_anchor` 链锚点）+ 对账举证口（CONFIRMED/ABSENT/PENDING + proof 举证包）+ 验签层三层；**不改商超适配方向**、不破本仓红线（biz_flow_map 只增不改、历史不动、JWT 不含 tenant、HMAC 不降级）；诚实标注草案 / HMAC 占位 / PC 雏形状态。结果已回写本表 🟡 | 产出协议草案文档；**不改商超适配方向** |
+| T4 | 轻量见证（第二阶段）：云端哈希链校验 + 对账举证口协议草案 | agent | ✅ 草案已完成 + 🟢 编码部分落地（2026-10-19） | 产出协议草案文档 `docs/第二阶段轻量见证-云端哈希链校验与对账举证口协议草案.md`：对齐 cane C1–C6（cane_cloud_fn 三类结论 / cane_verify 公钥表 / nonce 窗口），定义云端哈希链校验（`device_ledger_anchor` 链锚点）+ 对账举证口（CONFIRMED/ABSENT/PENDING + proof 举证包）+ 验签层三层；**不改商超适配方向**、不破本仓红线（biz_flow_map 只增不改、历史不动、JWT 不含 tenant、HMAC 不降级）；诚实标注草案 / HMAC 占位 / PC 雏形状态。结果已回写本表 🟡 | 产出协议草案文档；**不改商超适配方向**；编码落地（对账端点+验签层+ingest）见 `docs/T4-落地实现设计.md` |
 | T5 | 追溯修复：文档引用 `e:/code/bscode/` 改为仓内相对路径或显式标注外部依赖 | agent | ✅ 已完成（2026-10-19） | 6 份第一阶段文档的 6 处 `file:///e:/code/bscode/...` 交叉引用改为仓内相对路径（`./XXX.md` / `./internal/...`）；README §已知差距#5 标注已修复；无盘符死链 |
 | T6 | 与 cane-sdk 的记录格式对齐（共享主仓记录格式规范，规范落地后执行） | agent | 🟡 进行中（2026-10-19 第一步：草案级对齐已落地，定稿待方向 A 升 specs/） | 两仓用同一字段级规范：固定头 + 链式哈希 + 锚点 + 算力归因骨架（封套共享），payload 各域自有 |
 

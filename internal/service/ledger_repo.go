@@ -1,0 +1,147 @@
+package service
+
+import (
+	"context"
+	"errors"
+
+	"gorm.io/gorm"
+
+	"bizflow/internal/ledger"
+	"bizflow/internal/model"
+)
+
+// ErrLedgerBroken 断链：记录 prev_hash/seq 不连续（T4 §4.2），被判污染/断裂
+var ErrLedgerBroken = errors.New("ledger: chain broken")
+
+// LedgerStore 见证链存储接口（T4）：reconcile / ingest service 依赖此接口，便于单测内存替换。
+// LedgerRecordRepo 为 gorm 实现；测试用内存实现。
+type LedgerStore interface {
+	GetAnchor(ctx context.Context, deviceID string) (*model.DeviceLedgerAnchor, error)
+	CreateRecord(ctx context.Context, rec *model.LedgerRecord) error
+	UpsertAnchor(ctx context.Context, a *model.DeviceLedgerAnchor) error
+	GetByBizFlowID(ctx context.Context, bizFlowID string) (*model.LedgerRecord, error)
+	GetByClientReq(ctx context.Context, clientReqID, deviceID string) (*model.LedgerRecord, error)
+	RangeByDevice(ctx context.Context, deviceID string, fromSeq, toSeq uint32) ([]model.LedgerRecord, error)
+	GetVerifyKey(ctx context.Context, idx int32) (*model.CaneVerifyKey, error)
+	CreateWorkOrder(ctx context.Context, wo *model.WorkOrder) error
+	IngestAtomic(ctx context.Context, rec model.LedgerRecord) error
+}
+
+// FlowStore 业务流水只读接口（T4）：对账查 trace_flow 终态。
+type FlowStore interface {
+	GetByBizFlowID(ctx context.Context, bizFlowID string) (*model.TraceFlow, error)
+}
+
+// LedgerRecordRepo gorm 实现 LedgerStore（T4 §4 / §7）
+// 仅承接 CRITICAL 增量（方向 A 封套），不碰既有基础冻结表 trace_flow（T4 §6 红线）。
+type LedgerRecordRepo struct {
+	db *gorm.DB
+}
+
+func NewLedgerRecordRepo(db *gorm.DB) *LedgerRecordRepo { return &LedgerRecordRepo{db: db} }
+
+func (r *LedgerRecordRepo) GetAnchor(ctx context.Context, deviceID string) (*model.DeviceLedgerAnchor, error) {
+	var a model.DeviceLedgerAnchor
+	err := r.db.WithContext(ctx).Where("device_id = ?", deviceID).First(&a).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	return &a, err
+}
+
+func (r *LedgerRecordRepo) CreateRecord(ctx context.Context, rec *model.LedgerRecord) error {
+	return r.db.WithContext(ctx).Create(rec).Error
+}
+
+func (r *LedgerRecordRepo) UpsertAnchor(ctx context.Context, a *model.DeviceLedgerAnchor) error {
+	return r.db.WithContext(ctx).Save(a).Error
+}
+
+func (r *LedgerRecordRepo) GetByBizFlowID(ctx context.Context, bizFlowID string) (*model.LedgerRecord, error) {
+	var rec model.LedgerRecord
+	err := r.db.WithContext(ctx).Where("biz_flow_id = ?", bizFlowID).First(&rec).Error
+	return &rec, err
+}
+
+func (r *LedgerRecordRepo) GetByClientReq(ctx context.Context, clientReqID, deviceID string) (*model.LedgerRecord, error) {
+	var rec model.LedgerRecord
+	err := r.db.WithContext(ctx).Where("client_req_id = ? AND device_id = ?", clientReqID, deviceID).First(&rec).Error
+	return &rec, err
+}
+
+func (r *LedgerRecordRepo) RangeByDevice(ctx context.Context, deviceID string, fromSeq, toSeq uint32) ([]model.LedgerRecord, error) {
+	var recs []model.LedgerRecord
+	err := r.db.WithContext(ctx).
+		Where("device_id = ? AND seq >= ? AND seq <= ?", deviceID, fromSeq, toSeq).
+		Order("seq ASC").Find(&recs).Error
+	return recs, err
+}
+
+func (r *LedgerRecordRepo) GetVerifyKey(ctx context.Context, idx int32) (*model.CaneVerifyKey, error) {
+	var k model.CaneVerifyKey
+	err := r.db.WithContext(ctx).Where("pubkey_idx = ? AND status = 'active'", idx).First(&k).Error
+	return &k, err
+}
+
+func (r *LedgerRecordRepo) CreateWorkOrder(ctx context.Context, wo *model.WorkOrder) error {
+	return r.db.WithContext(ctx).Create(wo).Error
+}
+
+// IngestAtomic 单条摄入事务（T4 §4.2）：hash 自洽校验 → 续链判定 → 落库 + 更新锚点；
+// 断链/篡改 → 写 abnormal_ledger 工单并返回 ErrLedgerBroken（绝不放行）。
+func (r *LedgerRecordRepo) IngestAtomic(ctx context.Context, rec model.LedgerRecord) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repo := &LedgerRecordRepo{db: tx}
+		// hash 自洽校验（防上送方伪造已成形记录）
+		computed := ledger.ComputeRecordHash(
+			rec.PrevHash, rec.Version, rec.Seq, rec.TsUptimeMs, rec.TsUtc,
+			rec.ClockTrust, rec.Len, rec.ImplID, rec.ImplBuildTag, rec.ConfigHash,
+			rec.BizFlowID, rec.ClientReqID, rec.AmountFen, rec.PayType, rec.FlowState, rec.TxnResult,
+		)
+		if computed != rec.Hash {
+			if werr := repo.CreateWorkOrder(ctx, brokenWO(rec, "hash mismatch")); werr != nil {
+				return werr
+			}
+			return ErrLedgerBroken
+		}
+		anchor, err := repo.GetAnchor(ctx, rec.DeviceID)
+		if err != nil {
+			return err
+		}
+		var tailHash string
+		var tailSeq uint32
+		if anchor == nil {
+			tailHash = ledger.GenesisHash(rec.DeviceID)
+			tailSeq = 0
+		} else {
+			tailHash = anchor.ChainTailHash
+			tailSeq = anchor.ChainTailSeq
+		}
+		// 续链判定（方向 A §3.4 / T4 §4.2）
+		if err := ledger.VerifyContinuity(rec.Hash, rec.PrevHash, tailHash, rec.Seq, tailSeq); err != nil {
+			if werr := repo.CreateWorkOrder(ctx, brokenWO(rec, err.Error())); werr != nil {
+				return werr
+			}
+			return ErrLedgerBroken
+		}
+		if err := repo.CreateRecord(ctx, &rec); err != nil {
+			return err
+		}
+		return repo.UpsertAnchor(ctx, &model.DeviceLedgerAnchor{
+			DeviceID:      rec.DeviceID,
+			ChainTailHash: rec.Hash,
+			ChainTailSeq:  rec.Seq,
+		})
+	})
+}
+
+// brokenWO 构造断链/篡改异常工单（复用既有 WorkOrder 模型，不新增字段）
+func brokenWO(rec model.LedgerRecord, reason string) *model.WorkOrder {
+	return &model.WorkOrder{
+		BizFlowID: rec.BizFlowID,
+		DeviceID:  rec.DeviceID,
+		OrderType: "abnormal_ledger",
+		Status:    "open",
+		Content:   reason,
+	}
+}

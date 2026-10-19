@@ -216,6 +216,18 @@ CREATE TABLE IF NOT EXISTS device_ledger_anchor (
     updated_at      TIMESTAMP   NOT NULL DEFAULT NOW()
 );
 
+-- 2.10 见证链举证层公钥表（T4 §3.2 / §6）：pubkey_idx → verify_key
+-- 云端持验签公钥（非设备私钥）；按 pubkey_idx 支持多密钥/轮换（cane C6 已预留）
+-- alg='hmac-sha256-sim' 为 PC 雏形占位（SHA-256 密钥化哈希模拟 SM2）；真机 SM2 合规后启用 alg='sm2'
+CREATE TABLE IF NOT EXISTS cane_verify (
+    pubkey_idx   INT         PRIMARY KEY,
+    verify_key   VARCHAR(128) NOT NULL,
+    alg          VARCHAR(16) NOT NULL DEFAULT 'hmac-sha256-sim',
+    status       VARCHAR(16) NOT NULL DEFAULT 'active',
+    create_time  TIMESTAMP   NOT NULL DEFAULT NOW(),
+    update_time  TIMESTAMP   NOT NULL DEFAULT NOW()
+);
+
 COMMIT;
 
 -- =====================================================================

@@ -26,6 +26,7 @@ func New(
 	authHandler *handler.AuthHandler,
 	transaction *handler.TransactionHandler,
 	deviceInit *handler.DeviceInitHandler,
+	reconcile *handler.ReconcileHandler,
 ) *gin.Engine {
 	r := gin.New()
 	r.Use(middleware.Recover(logger), middleware.Logger(logger))
@@ -38,6 +39,11 @@ func New(
 
 	// 设备初始化（定稿：init 走 HTTP；无需用户 JWT；内网部署限制设备可达）
 	r.POST("/api/devices/init", deviceInit.Init)
+
+	// 设备见证端点（无用户 JWT；设备级 HMAC 验签，见 T4 §3.1 / §4）
+	// 对账举证口 + 底座同步批量摄入，与 init 同源、叠加 HMAC 不降级。
+	r.POST("/api/reconcile/query", reconcile.Query)
+	r.POST("/api/ledger/ingest", reconcile.Ingest)
 
 	// 业务路由组：鉴权 + 租户上下文
 	api := r.Group("/api")

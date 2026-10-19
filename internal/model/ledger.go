@@ -2,11 +2,11 @@ package model
 
 import "time"
 
-// LedgerRecord CRITICAL 记录落库（方向 A 记录封套 + 支付 payload）
+// LedgerRecord CRITICAL 记录落库（见证内核记录封套 + 支付 payload）
 //
-// 对齐主仓《记录格式规范草案（方向 A）》§3/§4：固定头 + 算力归因 + payload。
+// 对齐主仓 specs/aicu_witness_record.h（v0.9 正式规范，方向 A 草案升 specs）：固定头 + 算力归因 + payload。
 // 仅承接 CRITICAL 子集，不碰既有基础冻结表 trace_flow（T4 草案 §6 红线）。
-// 哈希算法：SHA-256 占位（方向 A §3.4），真机 SM2/SM3 国密合规后启用。
+// 哈希算法：SHA-256 占位（specs v0.9 §3.4），真机 SM2/SM3 国密合规后启用。
 type LedgerRecord struct {
 	ID           int64     `gorm:"column:id;primaryKey;autoIncrement" json:"id"`
 	DeviceID     string    `gorm:"column:device_id;size:64;index:idx_lr_device,unique:idx_lr_dev_seq" json:"device_id"`
@@ -19,7 +19,7 @@ type LedgerRecord struct {
 	PrevHash     string    `gorm:"column:prev_hash;size:64;default:''" json:"prev_hash"` // 链尾哈希 hex（创世=空）
 	Hash         string    `gorm:"column:hash;size:64;index" json:"hash"`       // 本条哈希 hex
 	// 算力归因（方向 A §3.3）：年检精度链最小归因键
-	ImplID       uint8     `gorm:"column:impl_id;default:2" json:"impl_id"`     // 2=bizflow 云端
+	ImplID       uint8     `gorm:"column:impl_id;default:3" json:"impl_id"`     // 3=bizflow 云端（AIC_IMPL_BIZFLOW_CLOUD，specs v0.9）
 	ImplBuildTag string    `gorm:"column:impl_build_tag;size:16;default:''" json:"impl_build_tag"`
 	ConfigHash   string    `gorm:"column:config_hash;size:16;default:''" json:"config_hash"`
 	// payload（各域自有；本仓=支付域，cane §1.4）

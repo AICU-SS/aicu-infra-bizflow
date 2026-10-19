@@ -177,9 +177,9 @@ CREATE TABLE IF NOT EXISTS device_secret (
     update_time   TIMESTAMP    NOT NULL DEFAULT NOW()
 );
 
--- 2.9 见证链对齐（T6，方向 A 记录封套）：ledger_record + device_ledger_anchor
--- 对齐主仓《记录格式规范草案（方向 A）》§3/§4；仅承接 CRITICAL 子集，不碰基础冻结表 trace_flow
--- 哈希算法：SHA-256 占位（方向 A §3.4），真机 SM2/SM3 国密合规后启用
+-- 2.9 见证链对齐（T6，对齐主仓 specs/aicu_witness_record.h v0.9）：ledger_record + device_ledger_anchor
+-- 对齐主仓 specs/aicu_witness_record.h（v0.9 正式规范，方向 A 草案升 specs）；仅承接 CRITICAL 子集，不碰基础冻结表 trace_flow
+-- 哈希算法：SHA-256 占位（specs v0.9 §3.4），真机 SM2/SM3 国密合规后启用
 CREATE TABLE IF NOT EXISTS ledger_record (
     id              BIGSERIAL   PRIMARY KEY,
     device_id       VARCHAR(64) NOT NULL,
@@ -191,7 +191,7 @@ CREATE TABLE IF NOT EXISTS ledger_record (
     len             INT         NOT NULL DEFAULT 0,
     prev_hash       CHAR(64)    NOT NULL DEFAULT '',
     hash            CHAR(64)    NOT NULL,
-    impl_id         INT         NOT NULL DEFAULT 2,
+    impl_id         INT         NOT NULL DEFAULT 3,
     impl_build_tag  VARCHAR(16) NOT NULL DEFAULT '',
     config_hash     CHAR(16)    NOT NULL DEFAULT '',
     biz_flow_id     VARCHAR(64) NOT NULL DEFAULT '',

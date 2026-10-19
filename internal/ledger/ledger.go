@@ -1,9 +1,10 @@
-// Package ledger 实现方向 A 记录封套的链式哈希原语（T6 对齐主仓《记录格式规范草案》）。
+// Package ledger 实现见证内核记录封套的链式哈希原语（T6 对齐主仓 specs/aicu_witness_record.h，v0.9 正式规范；原方向 A 草案已升 specs）。
 //
-// 算法：SHA-256 占位（方向 A §3.4；真机 SM2/SM3 国密合规后替换）。
-// 哈希输入域：prev_hash ‖ 固定头(version..len) ‖ 算力归因(impl_id..config_hash)
+// 算法：SHA-256 占位（specs v0.9 §3.4；真机 SM2/SM3 国密合规后替换）。
+// 哈希输入域（specs v0.9 §3.4）：prev_hash ‖ 固定头(version..len)
+//             ‖ 判决核状态段（支付域置 null、长度 0，序列化省略）‖ 算力归因(impl_id..config_hash)
 //             ‖ payload(biz_flow_id..txn_result) ‖ clock_trust
-// clock_trust 显式入参：翻标记 = 断链（方向 A §3.4）。
+// clock_trust 显式入参：翻标记 = 断链（specs v0.9 §3.4）。
 package ledger
 
 import (
@@ -13,12 +14,14 @@ import (
 	"errors"
 )
 
-// 算力归因：实现标识（方向 A §3.3）
+// 算力归因：实现标识（specs v0.9 §3.3 枚举；AIC_IMPL_*）
 const (
-	ImplSSSim      uint8 = 0 // tools/ss-sim (ss_neuron.c)
-	ImplFirmware   uint8 = 1 // firmware (neuron_lif.c)
-	ImplCaneCloud  uint8 = 2 // cane 云端
-	ImplBizflow    uint8 = 2 // bizflow 云端（与 cane 云端同值：均为云端落地）
+	ImplSSSim      uint8 = 0 // tools/ss-sim (ss_neuron.c)      — AIC_IMPL_SS_SIM
+	ImplFirmware   uint8 = 1 // firmware (neuron_lif.c)         — AIC_IMPL_FIRMWARE
+	ImplCaneCloud  uint8 = 2 // cane 云端                       — AIC_IMPL_CANE_CLOUD
+	ImplBizflow    uint8 = 3 // bizflow 云端                    — AIC_IMPL_BIZFLOW_CLOUD
+	// 注：草案级曾误将 ImplBizflow 与 ImplCaneCloud 同置 2（"云端=2"含糊），违背枚举唯一性；
+	// 定稿据 specs v0.9 唯一枚举修正为 3。
 )
 
 // ---- 定长写入辅助（避免 binary.Write 的 error 返回值噪音）----

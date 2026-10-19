@@ -14,7 +14,7 @@
 | 工程骨架 + 收银引擎 + 状态机 | ✅ 已有 | `internal/`（engine/handler/middleware/db/id/auth） |
 | biz_flow_id 双层幂等 + HMAC 验签 + nonce + ts 窗 | ✅ 已有 | `docs/BizFlow第一阶段biz_flow_id与MQTT协议草案.md`（豆包定稿） |
 | 与 cane-sdk 端到端联调 | 🟡 自报通过，**AICU 侧未复核** | `docs/本地验证记录.md` |
-| Go 编译/测试 | ⚪ 未验证 | 验证机无 Go 工具链 → 转任务 T3 |
+| Go 编译/测试 | ✅ 已验证（2026-10-19 云端） | `go build ./...` 0 报错；`go test ./...` 全绿（仅 `internal/service` 有实测用例并 PASS，其余 11 包 `[no test files]`）；go.mod 要求 `go 1.26.7`，本地原装 1.21.4，由 `GOTOOLCHAIN=auto` 自动下载 go1.26.7 满足 |
 | README + LICENSE + TASKS | ✅ 本轮完成 | 本仓三件套 |
 | 见证链对齐 | ⬜ 未开始 | 任务 T4 |
 
@@ -24,7 +24,7 @@
 |---|---|---|---|---|
 | T1 | 保留仓内九份定稿文档为理解依据，不随归位删除 | — | ✅ 已完成 | 文档在仓 |
 | T2 | README/LICENSE/TASKS 归位三件套 | agent | ✅ 已完成 | 定位声明 + Apache 2.0 + 本文件 |
-| T3 | **Go 工具链上云后编译 + 跑通现有测试**（作者原话："go 工具后期我上云"） | 用户（上云）/ agent（验证） | ⬜ 待用户上云（2026-10-19：用户确认上云操作，AI 待云端执行） | `go build ./...` + `go test ./...` 全绿；结果回写本表 |
+| T3 | **Go 工具链上云后编译 + 跑通现有测试**（作者原话："go 工具后期我上云"） | 用户（上云）/ agent（验证） | ✅ 已完成（2026-10-19 云端执行） | `go build ./...` 0 报错；`go test ./...` 退出码 0（全绿）——`internal/service` 有实测用例 PASS，其余 11 包无测试文件；go.mod `go 1.26.7` 经 `GOTOOLCHAIN=auto` 自动下载满足。结果已回写本表 ✅ |
 | T4 | 轻量见证（第二阶段）：云端哈希链校验 + 对账举证口协议草案 | agent（待 cane docs/08 评审后开工） | ⬜ 未开始（2026-10-19：cane C5/C6 已完成推送 f62ca98，云端接口形状已定型——cane_cloud_fn 回调 req_id→CONFIRMED/ABSENT/PENDING + cane_verify 公钥表 pubkey_idx→verify_key[32] + nonce 重放窗口；本仓 T4 可据此写协议草案，仍阻塞于 T3 Go 工具链上云后才能真联调） | 产出协议草案文档；**不改商超适配方向** |
 | T5 | 追溯修复：文档引用 `e:/code/bscode/` 改为仓内相对路径或显式标注外部依赖 | agent | ⬜ 未开始 | 无盘符死链 |
 | T6 | 与 cane-sdk 的记录格式对齐（共享主仓记录格式规范，规范落地后执行） | agent | ⏳ 阻塞于主仓方向 A | 两仓用同一字段级规范 |

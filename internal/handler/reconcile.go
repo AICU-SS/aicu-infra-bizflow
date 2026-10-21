@@ -89,7 +89,13 @@ func (h *ReconcileHandler) Ingest(c *gin.Context) {
 	}
 	var accepted, broken int
 	for i := range req.Records {
-		if err := h.ingest.Ingest(c.Request.Context(), req.Records[i].ToModel(req.DeviceID)); err != nil {
+		var err error
+		if req.Records[i].Origin == "cane" {
+			err = h.ingest.IngestCane(c.Request.Context(), req.Records[i], req.DeviceID)
+		} else {
+			err = h.ingest.Ingest(c.Request.Context(), req.Records[i].ToModel(req.DeviceID))
+		}
+		if err != nil {
 			if errors.Is(err, service.ErrLedgerBroken) {
 				broken++
 				continue

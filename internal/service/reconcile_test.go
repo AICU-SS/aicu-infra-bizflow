@@ -81,15 +81,17 @@ func (m *mockLedgerStore) CreateWorkOrder(_ context.Context, wo *model.WorkOrder
 	m.orders = append(m.orders, &w)
 	return nil
 }
-func (m *mockLedgerStore) IngestAtomic(_ context.Context, rec model.LedgerRecord) error {
-	computed := ledger.ComputeRecordHash(
-		rec.PrevHash, rec.Version, rec.Seq, rec.TsUptimeMs, rec.TsUtc,
-		rec.ClockTrust, rec.Len, rec.ImplID, rec.ImplBuildTag, rec.ConfigHash,
-		rec.BizFlowID, rec.ClientReqID, rec.AmountFen, rec.PayType, rec.FlowState, rec.TxnResult,
-	)
-	if computed != rec.Hash {
-		m.orders = append(m.orders, brokenWO(rec, "hash mismatch"))
-		return ErrLedgerBroken
+func (m *mockLedgerStore) IngestAtomic(_ context.Context, rec model.LedgerRecord, origin string) error {
+	if origin != "cane" {
+		computed := ledger.ComputeRecordHash(
+			rec.PrevHash, rec.Version, rec.Seq, rec.TsUptimeMs, rec.TsUtc,
+			rec.ClockTrust, rec.Len, rec.ImplID, rec.ImplBuildTag, rec.ConfigHash,
+			rec.BizFlowID, rec.ClientReqID, rec.AmountFen, rec.PayType, rec.FlowState, rec.TxnResult,
+		)
+		if computed != rec.Hash {
+			m.orders = append(m.orders, brokenWO(rec, "hash mismatch"))
+			return ErrLedgerBroken
+		}
 	}
 	var tailHash string
 	var tailSeq uint32
@@ -97,7 +99,11 @@ func (m *mockLedgerStore) IngestAtomic(_ context.Context, rec model.LedgerRecord
 		tailHash = a.ChainTailHash
 		tailSeq = a.ChainTailSeq
 	} else {
-		tailHash = ledger.GenesisHash(rec.DeviceID)
+		if origin == "cane" {
+			tailHash = ledger.CaneGenesisHash()
+		} else {
+			tailHash = ledger.GenesisHash(rec.DeviceID)
+		}
 	}
 	if err := ledger.VerifyContinuity(rec.Hash, rec.PrevHash, tailHash, rec.Seq, tailSeq); err != nil {
 		m.orders = append(m.orders, brokenWO(rec, err.Error()))

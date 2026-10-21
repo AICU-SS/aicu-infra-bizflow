@@ -92,3 +92,35 @@ func GenesisHash(deviceID string) string {
 	sum := sha256.Sum256([]byte(deviceID + "genesis"))
 	return hex.EncodeToString(sum[:])
 }
+
+// CaneGenesisHash cane 域创世哈希（路线 A：对齐 cane-sdk lightapp_witness.c:180）：
+// SHA256("AICU-CANE-WITNESS-GENESIS/2")——固定域分离标签，与设备无关。
+// cane 真机首条记录 prev_hash 即此值；bizflow 摄入 cane 源记录且锚点为空时，
+// 链路尾须用此值（而非 GenesisHash(deviceID)），否则首条必断链。
+func CaneGenesisHash() string {
+	sum := sha256.Sum256([]byte("AICU-CANE-WITNESS-GENESIS/2"))
+	return hex.EncodeToString(sum[:])
+}
+
+// ComputeCaneRecordHash 复刻 cane 设备侧链式哈希输入域（路线 A 云端验算用）。
+//
+// 精确对齐 lightapp_witness.c:wit_build_input 的字节布局：
+//   prev(32) ‖ seq(4 BE) ‖ ts_uptime_ms(8 BE) ‖ clock_trust(4 BE) ‖ len(4 BE) ‖ payload
+// 仅用于云端复现 cane 真机记录的哈希自洽校验；不改动 cane-sdk / specs。
+// 注意：cane 的 clock_trust 为 4B（uint32），与 bizflow 封套的 1B 不同（T7 断裂点 #3）。
+func ComputeCaneRecordHash(prevHash string, seq uint32, tsUptimeMs uint64,
+	clockTrust uint32, payload []byte) string {
+	var buf []byte
+	putHash(&buf, prevHash)
+	putU32(&buf, seq)
+	putU64(&buf, tsUptimeMs)
+	putU32(&buf, clockTrust)
+	putU32(&buf, uint32(len(payload)))
+	buf = append(buf, payload...)
+	sum := sha256.Sum256(buf)
+	return hex.EncodeToString(sum[:])
+}
+
+// CaneTxnSize 是 cane_txn_t 定长 payload 字节数（对齐 cane-sdk CANE_TXN_SIZE=16）。
+// 见 docs/T7-cane-bizflow摄入协议对齐.md §3（cane_txn_t 16B 布局）。
+const CaneTxnSize = 16

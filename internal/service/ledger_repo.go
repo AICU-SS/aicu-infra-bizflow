@@ -24,7 +24,7 @@ type LedgerStore interface {
 	RangeByDevice(ctx context.Context, deviceID string, fromSeq, toSeq uint32) ([]model.LedgerRecord, error)
 	GetVerifyKey(ctx context.Context, idx int32) (*model.CaneVerifyKey, error)
 	CreateWorkOrder(ctx context.Context, wo *model.WorkOrder) error
-	IngestAtomic(ctx context.Context, rec model.LedgerRecord) error
+	IngestAtomic(ctx context.Context, rec model.LedgerRecord, origin string) error
 }
 
 // FlowStore 业务流水只读接口（T4）：对账查 trace_flow 终态。
@@ -87,22 +87,28 @@ func (r *LedgerRecordRepo) CreateWorkOrder(ctx context.Context, wo *model.WorkOr
 	return r.db.WithContext(ctx).Create(wo).Error
 }
 
-// IngestAtomic 单条摄入事务（T4 §4.2）：hash 自洽校验 → 续链判定 → 落库 + 更新锚点；
+// IngestAtomic 单条摄入事务（T4 §4.2 / 路线 A）：hash 自洽校验 → 续链判定 → 落库 + 更新锚点；
 // 断链/篡改 → 写 abnormal_ledger 工单并返回 ErrLedgerBroken（绝不放行）。
-func (r *LedgerRecordRepo) IngestAtomic(ctx context.Context, rec model.LedgerRecord) error {
+//
+// origin 区分来源（路线 A）："cane" 源由调用方（IngestCane）完成 cane 域自洽校验，
+// 本函数仅做续链判定 + 落库，且锚点为空时尾值用 cane 域创世哈希（CaneGenesisHash）；
+// 其它（"bizflow" 等）走既有 bizflow 域自洽校验 + GenesisHash(deviceID) 创世。
+func (r *LedgerRecordRepo) IngestAtomic(ctx context.Context, rec model.LedgerRecord, origin string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := &LedgerRecordRepo{db: tx}
-		// hash 自洽校验（防上送方伪造已成形记录）
-		computed := ledger.ComputeRecordHash(
-			rec.PrevHash, rec.Version, rec.Seq, rec.TsUptimeMs, rec.TsUtc,
-			rec.ClockTrust, rec.Len, rec.ImplID, rec.ImplBuildTag, rec.ConfigHash,
-			rec.BizFlowID, rec.ClientReqID, rec.AmountFen, rec.PayType, rec.FlowState, rec.TxnResult,
-		)
-		if computed != rec.Hash {
-			if werr := repo.CreateWorkOrder(ctx, brokenWO(rec, "hash mismatch")); werr != nil {
-				return werr
+		// hash 自洽校验（bizflow 源；cane 源已在 IngestCane 完成设备侧校验）
+		if origin != "cane" {
+			computed := ledger.ComputeRecordHash(
+				rec.PrevHash, rec.Version, rec.Seq, rec.TsUptimeMs, rec.TsUtc,
+				rec.ClockTrust, rec.Len, rec.ImplID, rec.ImplBuildTag, rec.ConfigHash,
+				rec.BizFlowID, rec.ClientReqID, rec.AmountFen, rec.PayType, rec.FlowState, rec.TxnResult,
+			)
+			if computed != rec.Hash {
+				if werr := repo.CreateWorkOrder(ctx, brokenWO(rec, "hash mismatch")); werr != nil {
+					return werr
+				}
+				return ErrLedgerBroken
 			}
-			return ErrLedgerBroken
 		}
 		anchor, err := repo.GetAnchor(ctx, rec.DeviceID)
 		if err != nil {
@@ -111,7 +117,11 @@ func (r *LedgerRecordRepo) IngestAtomic(ctx context.Context, rec model.LedgerRec
 		var tailHash string
 		var tailSeq uint32
 		if anchor == nil {
-			tailHash = ledger.GenesisHash(rec.DeviceID)
+			if origin == "cane" {
+				tailHash = ledger.CaneGenesisHash()
+			} else {
+				tailHash = ledger.GenesisHash(rec.DeviceID)
+			}
 			tailSeq = 0
 		} else {
 			tailHash = anchor.ChainTailHash

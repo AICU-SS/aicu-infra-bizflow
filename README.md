@@ -30,7 +30,7 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
 |---|---|
 | 工程骨架 + 收银引擎 + 状态机 + 租户/权限/钩子抽象层 | ✅ 已有（Go + Gin + GORM + MQTT + PostgreSQL + Redis + JWT + RBAC） |
 | biz_flow_id 双层幂等 + MQTT HMAC 验签 + nonce 防重放 + ts 时间窗 | ✅ 已有 |
-| 与 cane-sdk 端到端联调 | 🟡 主链路自报已跑通（见 `docs/本地验证记录.md`，**未经 AICU-SS 侧复核**）；**见证链段摄入协议未对齐**（cane 设备记录与云端重算哈希输入域不一致，详见开发计划 §2，T7 待解） |
+| 与 cane-sdk 端到端联调 | 🟡 主链路自报已跑通（见 `docs/本地验证记录.md`，**未经 AICU-SS 侧复核**）；**见证链段摄入协议未对齐**（cane 设备记录与云端重算哈希输入域不一致，[T7 设计已出](docs/T7-cane-bizflow摄入协议对齐.md)，**实现待拍板**） |
 | Go 编译验证 | ✅ 云端已验证（2026-10-19：`go build ./...` 0 报错、`go test ./...` 全绿；本地无 Go 工具链，验证须云上执行） |
 | 见证链对齐（链式哈希 / 锚点 / 非对称签名 / 对账举证口） | 🟢 T4 草案+编码落地（对账举证端点 + 公钥验签层 + 链路摄入）+ T6 记录封套对齐 specs v0.9（`ledger_record` / `device_ledger_anchor` / 哈希原语）；⚠️ cane 摄入协议断裂点见 T7 |
 
@@ -38,7 +38,7 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
 
 ## 已知差距（对照 AICU 见证链架构）
 
-1. **cane 设备记录摄入协议未对齐（当前第一阻断）**：cane 设备侧哈希输入域（`lightapp_witness.c`：无 version/ts_utc/归因段、trust 4B、genesis 固定标签、payload 16B 定长）与 bizflow 云端重算域（`internal/ledger`：含 version/ts_utc/归因段、trust 1B、genesis=设备 ID、payload 业务字段）不一致 → cane 真机记录摄入必判断链。对策 T7（见开发计划 §2/§3）。bizflow 自身链式哈希原语与锚点已由 T6 落地；
+1. **cane 设备记录摄入协议未对齐（当前第一阻断）**：cane 设备侧哈希输入域（`lightapp_witness.c`：无 version/ts_utc/归因段、trust 4B、genesis 固定标签、payload 16B 定长）与 bizflow 云端重算域（`internal/ledger`：含 version/ts_utc/归因段、trust 1B、genesis=设备 ID、payload 业务字段）不一致 → cane 真机记录摄入必判断链。T7 设计已出（[三方输入域对比 + 4 断裂点实证 + 路线 A 草案](docs/T7-cane-bizflow摄入协议对齐.md)），**实现待拍板**；bizflow 自身链式哈希原语与锚点已由 T6 落地；
 2. **签名当前为对称 HMAC（传输层）+ 验签层为 SHA-256 模拟**：服务端持同一密钥可伪造设备报文——防传输篡改，不抗双方抵赖。设备侧协议已预留 SM2 国密非对称签名，合规后启用；云端 `cane_verify` 公钥表已建，验签实现待替换为真 SM2；
 3. **config_hash 恒空**：本仓暂无配置指纹（specs v0.9 §3.3 预留），不影响续链/对账；T13 待补；
 4. **无年检/认证对齐**：无可检定量设计；对账举证口天然是年检口的业务版；

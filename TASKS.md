@@ -22,7 +22,7 @@
 **当前：**
 
 ```
-- [进行中] 小玄子(WorkBuddy) · 2026-10-21 · TASKS.md / docs/BizFlow-接管后开发计划-2026-10-21.md（新）/ README.md · 接管 bizflow-server：进度核查 + 开发计划建立；后续按计划执行 T7+
+- [进行中] 小玄子(WorkBuddy) · 2026-10-21 · docs/T7-cane-bizflow摄入协议对齐.md（新）/ tools/t7_verify.py（新）/ TASKS.md / README.md · 执行 T7：cane↔bizflow 摄入协议对齐设计（实证断裂点 + 路线 A 草案 + 待拍板项）；实现待用户拍板
 ```
 
 ---
@@ -42,7 +42,7 @@
 | README + LICENSE + TASKS | ✅ 本轮完成 | 本仓三件套 |
 | 见证链对齐 | 🟢 草案完成 + 编码部分落地（2026-10-19 云端） | T4 协议草案产出；**编码落地已推进**：对账举证端点 `POST /api/reconcile/query` + 链路摄入端点 `POST /api/ledger/ingest` + `cane_verify` 公钥验签层 + `LedgerIngestService` 续链/断链（见 `docs/T4-落地实现设计.md`）；纯 Go 编译 + 单测全绿（service 15 例 / ledger 8 例）；真机 cane↔bizflow 端到端联调待作者在本地（Windows+Docker）执行 |
 | 接管核查（2026-10-21，小玄子） | ⚠️ **发现跨仓断裂点** | 三方对拍（specs v0.9 §3.4 / cane `lightapp_witness.c` / bizflow `internal/ledger`）：cane 设备记录与 bizflow 云端重算的**哈希输入域不一致**（bizflow 多 version/ts_utc/算力归因段、trust 宽 1B vs cane 4B、genesis 标签不同、payload 序列化不同）→ cane 真机记录按现状摄入必判「hash mismatch」断链。详见 `docs/BizFlow-接管后开发计划-2026-10-21.md` §2，对策列 T7 |
-| 本地 Go 工具链 | ❌ 无（2026-10-21 复查：`where go` 与常见路径均空） | 所有编译/测试验证只能云上执行（T3 模式）；本地可做设计/审查/文档 |
+| 本地 Go 工具链 | ✅ 可用（2026-10-21 复查纠正：本地已具备 `go version go1.26.7 linux/amd64`，go.mod 要求 `go 1.26.7` 满足） | T7 路线 A 编码+`go test` 可本地执行；T11/T13 原「云上」阻塞部分解除；仍无 Docker → T12 运行时联调仍阻塞 |
 
 ## 3. 任务清单
 
@@ -54,7 +54,7 @@
 | T4 | 轻量见证（第二阶段）：云端哈希链校验 + 对账举证口协议草案 | agent | ✅ 草案已完成 + 🟢 编码部分落地（2026-10-19） | 产出协议草案文档 `docs/第二阶段轻量见证-云端哈希链校验与对账举证口协议草案.md`：对齐 cane C1–C6（cane_cloud_fn 三类结论 / cane_verify 公钥表 / nonce 窗口），定义云端哈希链校验（`device_ledger_anchor` 链锚点）+ 对账举证口（CONFIRMED/ABSENT/PENDING + proof 举证包）+ 验签层三层；**不改商超适配方向**、不破本仓红线（biz_flow_map 只增不改、历史不动、JWT 不含 tenant、HMAC 不降级）；诚实标注草案 / HMAC 占位 / PC 雏形状态。结果已回写本表 🟡 | 产出协议草案文档；**不改商超适配方向**；编码落地（对账端点+验签层+ingest）见 `docs/T4-落地实现设计.md` |
 | T5 | 追溯修复：文档引用 `e:/code/bscode/` 改为仓内相对路径或显式标注外部依赖 | agent | ✅ 已完成（2026-10-19） | 6 份第一阶段文档的 6 处 `file:///e:/code/bscode/...` 交叉引用改为仓内相对路径（`./XXX.md` / `./internal/...`）；README §已知差距#5 标注已修复；无盘符死链 |
 | T6 | 与 cane-sdk 的记录格式对齐（共享主仓记录格式规范 specs v0.9） | agent | ✅ 已完成（2026-10-19 定稿，对齐 specs/aicu_witness_record.h v0.9） | 两仓用同一字段级规范：固定头 + 链式哈希 + 锚点 + 算力归因骨架（封套共享），payload 各域自有；定稿唯一实质修正 `impl_id` 枚举冲突（bizflow 云端=3=AIC_IMPL_BIZFLOW_CLOUD，草案级曾误用 2 与 cane 冲突）；字段名/宽度/哈希输入域/续链语义/字节序全对齐；`go build ./...` + `go test ./...` 全绿、零回归 |
-| T7 | **cane↔bizflow 摄入协议对齐设计**（接管核查发现的跨仓断裂点） | 小玄子（设计）/ 用户（拍板） | 🔴 待办（最高优先） | 产出 `docs/T7-cane-bizflow摄入协议对齐.md`：三方输入域对比 + 4 个断裂点（输入域构成/trust 宽度/genesis 标签/payload 序列化）+ 候选路线（A 云端复现 cane 输入域验算 / B cane 升级 specs v0.9 完整封套 / C 中间映射层）+ 推荐与待拍板项；**不私改 cane、不私改 specs**，路线 B 涉及第二应用锚改案须用户许可 |
+| T7 | **cane↔bizflow 摄入协议对齐设计**（接管核查发现的跨仓断裂点） | 小玄子（设计）/ 用户（拍板） | 🟢 设计完成（2026-10-21，实证）；**实现待拍板** | 产出 `docs/T7-cane-bizflow摄入协议对齐.md`：三方输入域对比（code-cited）+ 4 断裂点（已用 Python 复刻双方序列化+SHA-256 实证，黄金向量 `743d...`/`f5bf...` 不一致、genesis 双标签不一致）+ cane_txn_t 16B 布局与字段映射表 + 候选路线 A/B/C + 路线 A 落地草案 + 待拍板项 ①biz_flow_id 来源 ②码表 ③路线选择 ④缺失字段处置；`tools/t7_verify.py` 可复跑；**不私改 cane、不私改 specs**，路线 B 涉及第二应用锚改案须用户许可 |
 | T8 | specs v0.9 §3.4 `clock_trust` 表述歧义上报（线二议题） | 小玄子（拟稿）/ 用户（转主仓） | 🟢 待办 | §3.4 输入域既含「固定头(version..len)」（结构体内 trust 在 len 前）又末尾显式列 `clock_trust`，双实现均按「结构体位置、末尾不重复」落地且互相对拍一致，但第三方按字面可实现成双份——拟一份主仓勘误/澄清建议，**不在本仓私改 specs** |
 | T9 | README/TASKS 口径刷新（消除过期状态） | 小玄子 | 🟢 待办 | README「当前状态」表：Go 编译验证 ⚪未做→✅云端已验证；见证链对齐 ⬜未做→🟢 T4/T6 已落地；「已知差距」1/2（无链式哈希/无锚点）已由 T6 处理需改写；随 T7 同批提交 |
 | T10 | 代码审查轮：红线 9 条 + T4/T6 新码审查 | 小玄子 | 🟢 待办 | 通读 `internal/service` + `internal/ledger` + `internal/handler` 对照红线自查（biz_flow_map 只增不改 / JWT 无 tenant / 历史不动 / HMAC 不降级 / Complete 不阻塞 / merged 拦截 / 幂等 等），产出 `docs/T10-代码审查记录.md`，发现问题分级（阻断/建议/记录） |
@@ -80,6 +80,7 @@
 
 ## 6. 完成记录
 
-- **2026-10-21**：小玄子（WorkBuddy）接管本仓开发（用户指派：bizflow 不用豆包）。完成：① 仓库同步（补交 2026-10-20 组织纪律落地遗留的 §0 块，rebase 至 origin/main `69ae95a`，本地领先 1）；② 进度核查——三方对拍发现 cane↔bizflow 摄入协议 4 个断裂点（详见 `docs/BizFlow-接管后开发计划-2026-10-21.md` §2）；③ 建立开发计划（T7–T13）；④ 复查确认本地无 Go 工具链（编译/测试仅限云上）。
+- **2026-10-21（T7 设计）**：小玄子（WorkBuddy）完成 T7 设计（用户「bizflow 开始工作」后执行）。交付 `docs/T7-cane-bizflow摄入协议对齐.md`（三方输入域逐字段对比 + 4 断裂点 + cane_txn_t 16B 布局与字段映射 + 路线 A/B/C + 路线 A 落地草案 + 待拍板项）+ `tools/t7_verify.py`（Python 复刻双方序列化与 SHA-256，**实证**断裂点：同记录双域哈希 `743d...`≠`f5bf...`、genesis 双标签不一致）。纠正环境误判：本地实测已具备 `go1.26.7`（TASKS §2 已回写 ✅），T7 路线 A 编码+`go test` 可本地执行。**实现（路线 A 摄入分支）待用户拍板 4 项**（biz_flow_id 来源 / 码表 / 路线选择 / 缺失字段处置）。
+- **2026-10-21（接管）**：小玄子（WorkBuddy）接管本仓开发（用户指派：bizflow 不用豆包）。完成：① 仓库同步（补交 2026-10-20 组织纪律落地遗留的 §0 块，rebase 至 origin/main `69ae95a`，本地领先 1）；② 进度核查——三方对拍发现 cane↔bizflow 摄入协议 4 个断裂点（详见 `docs/BizFlow-接管后开发计划-2026-10-21.md` §2）；③ 建立开发计划（T7–T13）；④ 复查确认本地无 Go 工具链（当时误判，本次已纠正为 ✅ 可用）。
 - **2026-10-19**：T3 云端编译验证通过；T4 编码落地（对账/摄入端点 + 验签层）；T5 追溯修复；T6 记录格式对齐定稿（impl_id=3）。
 - **2026-10-18**：归位三件套（README 定位 + LICENSE + TASKS）。

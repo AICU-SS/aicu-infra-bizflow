@@ -19,7 +19,11 @@
 - [进行中] <AI 标识/会话> · <YYYY-MM-DD> · <目标文件清单> · <一句话目标>
 ```
 
-**当前：无进行中条目。**
+**当前：**
+
+```
+- [进行中] 小玄子(WorkBuddy) · 2026-10-21 · TASKS.md / docs/BizFlow-接管后开发计划-2026-10-21.md（新）/ README.md · 接管 bizflow-server：进度核查 + 开发计划建立；后续按计划执行 T7+
+```
 
 ---
 
@@ -37,6 +41,8 @@
 | Go 编译/测试 | ✅ 已验证（2026-10-19 云端） | `go build ./...` 0 报错；`go test ./...` 全绿（仅 `internal/service` 有实测用例并 PASS，其余 11 包 `[no test files]`）；go.mod 要求 `go 1.26.7`，本地原装 1.21.4，由 `GOTOOLCHAIN=auto` 自动下载 go1.26.7 满足 |
 | README + LICENSE + TASKS | ✅ 本轮完成 | 本仓三件套 |
 | 见证链对齐 | 🟢 草案完成 + 编码部分落地（2026-10-19 云端） | T4 协议草案产出；**编码落地已推进**：对账举证端点 `POST /api/reconcile/query` + 链路摄入端点 `POST /api/ledger/ingest` + `cane_verify` 公钥验签层 + `LedgerIngestService` 续链/断链（见 `docs/T4-落地实现设计.md`）；纯 Go 编译 + 单测全绿（service 15 例 / ledger 8 例）；真机 cane↔bizflow 端到端联调待作者在本地（Windows+Docker）执行 |
+| 接管核查（2026-10-21，小玄子） | ⚠️ **发现跨仓断裂点** | 三方对拍（specs v0.9 §3.4 / cane `lightapp_witness.c` / bizflow `internal/ledger`）：cane 设备记录与 bizflow 云端重算的**哈希输入域不一致**（bizflow 多 version/ts_utc/算力归因段、trust 宽 1B vs cane 4B、genesis 标签不同、payload 序列化不同）→ cane 真机记录按现状摄入必判「hash mismatch」断链。详见 `docs/BizFlow-接管后开发计划-2026-10-21.md` §2，对策列 T7 |
+| 本地 Go 工具链 | ❌ 无（2026-10-21 复查：`where go` 与常见路径均空） | 所有编译/测试验证只能云上执行（T3 模式）；本地可做设计/审查/文档 |
 
 ## 3. 任务清单
 
@@ -48,6 +54,13 @@
 | T4 | 轻量见证（第二阶段）：云端哈希链校验 + 对账举证口协议草案 | agent | ✅ 草案已完成 + 🟢 编码部分落地（2026-10-19） | 产出协议草案文档 `docs/第二阶段轻量见证-云端哈希链校验与对账举证口协议草案.md`：对齐 cane C1–C6（cane_cloud_fn 三类结论 / cane_verify 公钥表 / nonce 窗口），定义云端哈希链校验（`device_ledger_anchor` 链锚点）+ 对账举证口（CONFIRMED/ABSENT/PENDING + proof 举证包）+ 验签层三层；**不改商超适配方向**、不破本仓红线（biz_flow_map 只增不改、历史不动、JWT 不含 tenant、HMAC 不降级）；诚实标注草案 / HMAC 占位 / PC 雏形状态。结果已回写本表 🟡 | 产出协议草案文档；**不改商超适配方向**；编码落地（对账端点+验签层+ingest）见 `docs/T4-落地实现设计.md` |
 | T5 | 追溯修复：文档引用 `e:/code/bscode/` 改为仓内相对路径或显式标注外部依赖 | agent | ✅ 已完成（2026-10-19） | 6 份第一阶段文档的 6 处 `file:///e:/code/bscode/...` 交叉引用改为仓内相对路径（`./XXX.md` / `./internal/...`）；README §已知差距#5 标注已修复；无盘符死链 |
 | T6 | 与 cane-sdk 的记录格式对齐（共享主仓记录格式规范 specs v0.9） | agent | ✅ 已完成（2026-10-19 定稿，对齐 specs/aicu_witness_record.h v0.9） | 两仓用同一字段级规范：固定头 + 链式哈希 + 锚点 + 算力归因骨架（封套共享），payload 各域自有；定稿唯一实质修正 `impl_id` 枚举冲突（bizflow 云端=3=AIC_IMPL_BIZFLOW_CLOUD，草案级曾误用 2 与 cane 冲突）；字段名/宽度/哈希输入域/续链语义/字节序全对齐；`go build ./...` + `go test ./...` 全绿、零回归 |
+| T7 | **cane↔bizflow 摄入协议对齐设计**（接管核查发现的跨仓断裂点） | 小玄子（设计）/ 用户（拍板） | 🔴 待办（最高优先） | 产出 `docs/T7-cane-bizflow摄入协议对齐.md`：三方输入域对比 + 4 个断裂点（输入域构成/trust 宽度/genesis 标签/payload 序列化）+ 候选路线（A 云端复现 cane 输入域验算 / B cane 升级 specs v0.9 完整封套 / C 中间映射层）+ 推荐与待拍板项；**不私改 cane、不私改 specs**，路线 B 涉及第二应用锚改案须用户许可 |
+| T8 | specs v0.9 §3.4 `clock_trust` 表述歧义上报（线二议题） | 小玄子（拟稿）/ 用户（转主仓） | 🟢 待办 | §3.4 输入域既含「固定头(version..len)」（结构体内 trust 在 len 前）又末尾显式列 `clock_trust`，双实现均按「结构体位置、末尾不重复」落地且互相对拍一致，但第三方按字面可实现成双份——拟一份主仓勘误/澄清建议，**不在本仓私改 specs** |
+| T9 | README/TASKS 口径刷新（消除过期状态） | 小玄子 | 🟢 待办 | README「当前状态」表：Go 编译验证 ⚪未做→✅云端已验证；见证链对齐 ⬜未做→🟢 T4/T6 已落地；「已知差距」1/2（无链式哈希/无锚点）已由 T6 处理需改写；随 T7 同批提交 |
+| T10 | 代码审查轮：红线 9 条 + T4/T6 新码审查 | 小玄子 | 🟢 待办 | 通读 `internal/service` + `internal/ledger` + `internal/handler` 对照红线自查（biz_flow_map 只增不改 / JWT 无 tenant / 历史不动 / HMAC 不降级 / Complete 不阻塞 / merged 拦截 / 幂等 等），产出 `docs/T10-代码审查记录.md`，发现问题分级（阻断/建议/记录） |
+| T11 | 测试补强设计与云上执行 | 小玄子（设计）/ 云上（执行） | ⚪ 未开工（云阻塞） | `handler`/`router`/`mqtt`/`middleware`/`engine` 无测试；产出测试矩阵文档，编码 + `go test` 待 Go 工具链环境（本地无） |
+| T12 | 端到端联调（见证链段） | 用户（本地 Docker）/ 小玄子（备料） | ⚪ 阻塞 | `cmd/e2e` 已覆盖 HTTP+MQTT 主链路；补 ingest/reconcile 段 e2e + cane 侧记录 fixture；运行需 Docker Desktop + Go（均本地无） |
+| T13 | config_hash 实际取值 | 小玄子（设计）/ 云上（编码） | ⚪ 未开工 | 启动时对生效配置算指纹截断 8B 填入算力归因段（specs v0.9 §3.3 预留，当前恒空） |
 
 ## 4. 交互协议
 
@@ -64,3 +77,9 @@
 
 - 对称 HMAC 的伪造风险是已知架构差距（T4 处理），**商超适配时须提醒**：若要抗双方抵赖，需非对称签名层。设备侧协议已预留 SM2 国密非对称签名（合规后启用），云端侧需具备公钥验签 + 哈希链校验能力。
 - 本仓无顶层 README 的历史已修复；后续协作者以 README 定位声明为准，勿把本仓当产品线维护。
+
+## 6. 完成记录
+
+- **2026-10-21**：小玄子（WorkBuddy）接管本仓开发（用户指派：bizflow 不用豆包）。完成：① 仓库同步（补交 2026-10-20 组织纪律落地遗留的 §0 块，rebase 至 origin/main `69ae95a`，本地领先 1）；② 进度核查——三方对拍发现 cane↔bizflow 摄入协议 4 个断裂点（详见 `docs/BizFlow-接管后开发计划-2026-10-21.md` §2）；③ 建立开发计划（T7–T13）；④ 复查确认本地无 Go 工具链（编译/测试仅限云上）。
+- **2026-10-19**：T3 云端编译验证通过；T4 编码落地（对账/摄入端点 + 验签层）；T5 追溯修复；T6 记录格式对齐定稿（impl_id=3）。
+- **2026-10-18**：归位三件套（README 定位 + LICENSE + TASKS）。

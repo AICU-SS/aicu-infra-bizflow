@@ -161,7 +161,7 @@ func (h *StatHook) AfterComplete(ctx context.Context, bizFlowID string) error {
 		if cnt > 0 {
 			return nil // 幂等：本 biz_flow_id 已计入统计
 		}
-		statDate := time.Now().Truncate(24 * time.Hour)
+		statDate := statDateUTC(time.Now())
 		ss, err := tx.GetDailyAmount(ctx, m.TenantID, statDate)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
@@ -195,6 +195,19 @@ func (h *StatHook) AfterComplete(ctx context.Context, bizFlowID string) error {
 			Content:   string(content),
 		})
 	})
+}
+
+// statDateUTC 「当日」口径——**UTC 自然日**（A4，2026-10-22 用户拍板：UTC）。
+//
+// 背景：time.Truncate 按「自零时刻起的整倍数」截断，24h 的倍数恰为 UTC 零点。
+// 本仓运行在 Asia/Shanghai（UTC+8）时，本地 00:00–08:00 完成的交易会落入
+// **前一个 UTC 日**——这是拍板接受的口径，不是缺陷：见证链与对账以 UTC 为
+// 唯一时间基准，统计日与之一致可避免跨时区对账歧义。
+//
+// 显式 .UTC() 是声明而非行为变化（Truncate(24h) 本就在 UTC 边界上）：
+// 防止后续协作者误改为「本地零点」而不知已拍板。改动口径需重新拍板。
+func statDateUTC(now time.Time) time.Time {
+	return now.UTC().Truncate(24 * time.Hour)
 }
 
 // statStoreGORM 基于 gorm 的 statStore 生产实现（只做转发，不含业务判断）

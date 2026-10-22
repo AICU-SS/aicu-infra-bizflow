@@ -423,3 +423,56 @@ func TestStatHook_MarkerContentIsAuditable(t *testing.T) {
 		}
 	}
 }
+
+// ---------- A4：stat_date UTC 口径（2026-10-22 用户拍板：UTC 自然日） ----------
+
+// TestStatDateUTC_AsiaShanghaiEarlyMorningLandsPreviousUTCDay 锁定拍板口径：
+// Asia/Shanghai 本地 03:00（UTC 19:00 前一日）的交易，stat_date 落**前一个
+// UTC 日**。这是已接受行为——若有人把口径误改回「本地零点」，本用例即失败。
+func TestStatDateUTC_AsiaShanghaiEarlyMorningLandsPreviousUTCDay(t *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Skipf("环境无 Asia/Shanghai 时区数据: %v", err)
+	}
+	// 本地 2026-10-22 03:00 = UTC 2026-10-21 19:00
+	local := time.Date(2026, 10, 22, 3, 0, 0, 0, shanghai)
+
+	got := statDateUTC(local)
+	want := time.Date(2026, 10, 21, 0, 0, 0, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Fatalf("stat_date 口径被改动: got %s, want %s（UTC 自然日，本地 03:00 应落前一日）",
+			got.Format("2006-01-02"), want.Format("2006-01-02"))
+	}
+}
+
+// TestStatDateUTC_SameInstantStable 同一时刻多次计算必须一致（重启可关联）。
+func TestStatDateUTC_SameInstantStable(t *testing.T) {
+	instant := time.Date(2026, 10, 22, 13, 45, 30, 123, time.FixedZone("UTC+8", 8*3600))
+	first, second := statDateUTC(instant), statDateUTC(instant)
+	if !first.Equal(second) {
+		t.Fatalf("同一时刻两次计算不一致: %s vs %s", first, second)
+	}
+	if first.Format("2006-01-02") != "2026-10-22" {
+		t.Fatalf("日期错: %s（UTC 13:45 应属 10-22）", first.Format("2006-01-02"))
+	}
+}
+
+// TestStatDateUTC_UTCMidnightBoundary 跨 UTC 零点归属翻转：23:59:59 属当日、
+// 00:00:00 属次日——锁死「UTC 自然日」而非滚动 24h 窗口。
+func TestStatDateUTC_UTCMidnightBoundary(t *testing.T) {
+	cases := []struct {
+		name string
+		in   time.Time
+		want string
+	}{
+		{"UTC 当日 23:59:59 属当日", time.Date(2026, 10, 22, 23, 59, 59, 0, time.UTC), "2026-10-22"},
+		{"UTC 零点整即翻到当日", time.Date(2026, 10, 22, 0, 0, 0, 0, time.UTC), "2026-10-22"},
+		{"UTC 零点后 1 秒属当日", time.Date(2026, 10, 22, 0, 0, 1, 0, time.UTC), "2026-10-22"},
+		{"UTC 次日凌晨属次日", time.Date(2026, 10, 23, 2, 0, 0, 0, time.UTC), "2026-10-23"},
+	}
+	for _, c := range cases {
+		if got := statDateUTC(c.in).Format("2006-01-02"); got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}

@@ -381,23 +381,30 @@ func ingestBatch(recs []ingestRec) (int, int) {
 	mac := hmac.New(sha256.New, []byte(deviceSec))
 	mac.Write([]byte(raw))
 
+	acc, brk, _ := ingestBatchWithNonce(recs, ts, nonce, hex.EncodeToString(mac.Sum(nil)))
+	return acc, brk
+}
+
+// ingestBatchWithNonce 用指定 ts/nonce/sign 上送（T10 A1 重放测试用：
+// 同 nonce 二次上送必须被 409 拒绝）。
+func ingestBatchWithNonce(recs []ingestRec, ts int64, nonce, sign string) (int, int, int) {
 	code, body := httpPostJSON(ingestURL, "", map[string]any{
 		"device_id": deviceID,
 		"ts":        ts,
 		"nonce":     nonce,
-		"sign":      hex.EncodeToString(mac.Sum(nil)),
+		"sign":      sign,
 		"records":   recs,
 	})
-	if code != 200 {
+	if code != 200 && code != http.StatusConflict {
 		bad(fmt.Sprintf("ingest HTTP %d: %s", code, body))
-		return -1, -1
+		return -1, -1, code
 	}
 	var r struct {
 		Accepted int `json:"accepted"`
 		Broken   int `json:"broken"`
 	}
 	_ = json.Unmarshal(body, &r)
-	return r.Accepted, r.Broken
+	return r.Accepted, r.Broken, code
 }
 
 // bizflowRec 构造一条 bizflow 源记录并自算哈希（含完整算力归因段）
@@ -575,6 +582,40 @@ func ledgerVerify() {
 	} else {
 		bad(fmt.Sprintf("异常工单不足: %d（期望 ≥2）", woCnt))
 	}
+
+	// 9) T10 A1：nonce 防重放。同信封（ts+nonce+sign）二次上送必须 409。
+	// 精确性：若无 nonce 去重，该重放会走到摄入逻辑——记录 seq 已消费过，
+	// 续链判定必拒（broken=1, HTTP 200）。故断言码 409 才能区分
+	// 「nonce 层拒绝」与「业务层碰巧拒绝」。
+	replayRec := bizflowRec(tailHashForReplay(db), tailSeq+4, cfgHash, "BF-LEDGER-REPLAY")
+	ts1, nonce1 := time.Now().Unix(), randHex(16)
+	sign1 := ingestSign(ts1, nonce1)
+	acc1, brk1, code1 := ingestBatchWithNonce([]ingestRec{replayRec}, ts1, nonce1, sign1)
+	if code1 == 200 && acc1 == 1 && brk1 == 0 {
+		ok("nonce 重放测试：首发成功")
+	} else {
+		bad(fmt.Sprintf("nonce 重放测试首发异常: code=%d acc=%d brk=%d", code1, acc1, brk1))
+	}
+	acc2, brk2, code2 := ingestBatchWithNonce([]ingestRec{replayRec}, ts1, nonce1, sign1)
+	if code2 == http.StatusConflict && acc2 == 0 && brk2 == 0 {
+		ok("同 nonce 重放被拒（409，T10 A1）")
+	} else {
+		bad(fmt.Sprintf("同 nonce 重放未被拒: code=%d acc=%d brk=%d（期望 409）", code2, acc2, brk2))
+	}
+}
+
+// tailHashForReplay 取当前链尾（重放测试的新记录要接真实链尾）
+func tailHashForReplay(db *gorm.DB) string {
+	hash, _ := chainTail(db)
+	return hash
+}
+
+// ingestSign 传输层 HMAC（与 MQTT 同源，biz_flow_id/client_req_id 为空串）
+func ingestSign(ts int64, nonce string) string {
+	raw := "" + "" + deviceID + fmt.Sprintf("%d", ts) + nonce
+	mac := hmac.New(sha256.New, []byte(deviceSec))
+	mac.Write([]byte(raw))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // ---------- 权限隔离 ----------

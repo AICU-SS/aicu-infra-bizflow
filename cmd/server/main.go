@@ -55,7 +55,10 @@ func main() {
 	tenantLoader := store.NewTenantLoader(pgDB)
 
 	// --- 核心依赖装配 ---
-	sf := id.NewSnowflake(int64(cfg.App.NodeID))
+	sf, err := id.NewSnowflake(int64(cfg.App.NodeID))
+	if err != nil {
+		logger.Fatal("init snowflake", zap.Error(err))
+	}
 	sm := service.NewStateMachine()
 	tenantRouter := service.NewTenantRouter(pgDB)
 
@@ -107,7 +110,7 @@ func main() {
 	reconcileSvc := service.NewReconcileService(pgDB)
 	ingestSvc := service.NewLedgerIngestService(pgDB)
 	secretRepo := service.NewDeviceSecretRepo(pgDB)
-	reconcileHandler := handler.NewReconcileHandler(reconcileSvc, ingestSvc, secretRepo)
+	reconcileHandler := handler.NewReconcileHandler(reconcileSvc, ingestSvc, secretRepo).WithNonceDedup(rdb)
 
 	engine := router.New(logger, cfg.JWT.Secret, tenantLoader, health, trace, authHandler, transaction, deviceInit, reconcileHandler)
 

@@ -3,8 +3,10 @@ package handler
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 
 	"bizflow/internal/mqtt"
 	"bizflow/internal/service"
@@ -21,10 +23,51 @@ type ReconcileHandler struct {
 	reconcile  *service.ReconcileService
 	ingest     *service.LedgerIngestService
 	secretRepo *service.DeviceSecretRepo
+
+	// rdb：nonce 防重放（T10 A1）。nil = 不启用（向后兼容，如本地无 Redis 场景）。
+	rdb *redis.Client
 }
 
 func NewReconcileHandler(reconcile *service.ReconcileService, ingest *service.LedgerIngestService, secretRepo *service.DeviceSecretRepo) *ReconcileHandler {
 	return &ReconcileHandler{reconcile: reconcile, ingest: ingest, secretRepo: secretRepo}
+}
+
+// WithNonceDedup 启用 HTTP 见证端点 nonce 防重放（T10 A1）。
+//
+// 修复前 MQTT 侧有 nonce SETNX 去重、HTTP 侧只有 ts 窗口 + 签名——同一报文
+// 在 300s 窗口内可重放（ingest 重放虽会被续链语义挡下，但与 mqtt.go 注释
+// 承诺的能力不符，属「声称的能力未落地」）。现与 MQTT 侧同构：验签通过后
+// SETNX 去重，TTL 600s = 2x tsWindow。
+func (h *ReconcileHandler) WithNonceDedup(rdb *redis.Client) *ReconcileHandler {
+	h.rdb = rdb
+	return h
+}
+
+// httpNonceKey nonce 去重键（与 MQTT 的 "mqtt:nonce:" 前缀区分域）。
+// 纯函数，便于单测锁定键格式（防前缀漂移导致两域共键互相误杀）。
+func httpNonceKey(deviceID, nonce string) string {
+	return "http:nonce:" + deviceID + ":" + nonce
+}
+
+// checkNonce nonce 防重放（T10 A1）。返回 false 时响应已写，调用方直接 return。
+//
+// 方向选择：Redis 故障 → **fail-closed（拒绝）**。首发被误拒只是可用性抖动
+// （客户端重试即可），放过重放则是安全事件；且 ts ±300s 窗口本身已允许重试，
+// 拒绝首发不会造成业务损失。
+func (h *ReconcileHandler) checkNonce(c *gin.Context, deviceID, nonce string) bool {
+	if h.rdb == nil || nonce == "" {
+		return true // 未启用或调用方未提供 nonce（无法去重，保持既有行为）
+	}
+	ok, err := h.rdb.SetNX(c.Request.Context(), httpNonceKey(deviceID, nonce), 1, 600*time.Second).Result()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "nonce dedup unavailable: " + err.Error()})
+		return false
+	}
+	if !ok {
+		c.JSON(http.StatusConflict, gin.H{"error": "nonce replay rejected"})
+		return false
+	}
+	return true
 }
 
 // verifyHMAC 传输层 HMAC 验签（T4 §3.3，复用 MQTT 侧 mqtt.Verify）。
@@ -61,6 +104,9 @@ func (h *ReconcileHandler) Query(c *gin.Context) {
 	if !h.verifyHMAC(c, req.DeviceID, req.BizFlowID, req.ClientReqID, req.Ts, req.Nonce, req.Sign) {
 		return
 	}
+	if !h.checkNonce(c, req.DeviceID, req.Nonce) {
+		return
+	}
 	resp, err := h.reconcile.Query(c.Request.Context(), req)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -85,6 +131,9 @@ func (h *ReconcileHandler) Ingest(c *gin.Context) {
 		return
 	}
 	if !h.verifyHMAC(c, req.DeviceID, "", "", req.Ts, req.Nonce, req.Sign) {
+		return
+	}
+	if !h.checkNonce(c, req.DeviceID, req.Nonce) {
 		return
 	}
 	var accepted, broken int

@@ -23,8 +23,18 @@ const (
 	epoch    = 1704067200000 // 2024-01-01 00:00:00 UTC 毫秒
 )
 
-func NewSnowflake(nodeID int64) *Snowflake {
-	return &Snowflake{nodeID: nodeID & maxNode}
+// NewSnowflake 构造雪花生成器。
+//
+// nodeID 合法范围 [0, maxNode]（nodeBits=10 → [0,1023]）。越界返回 error
+// **而非静默截断**（T10 A2）：两个实例分别配 1024 与 0 会被截成同一
+// nodeID，同毫秒同序列时产生重复 biz_flow_id——重复 ID 直接冲击幂等
+// 红线 #4，且线上无任何提示。故在启动期 fail-fast，拒绝带病上线。
+func NewSnowflake(nodeID int64) (*Snowflake, error) {
+	if nodeID < 0 || nodeID > maxNode {
+		return nil, fmt.Errorf("node_id=%d 越界：合法范围 [0, %d]（nodeBits=%d，雪花 ID 碰撞会破坏幂等）",
+			nodeID, maxNode, nodeBits)
+	}
+	return &Snowflake{nodeID: nodeID}, nil
 }
 
 // NextID 纯数字雪花 ID（int64）

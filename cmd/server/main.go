@@ -27,8 +27,16 @@ func main() {
 		log.Fatalf("load config: %v", err)
 	}
 
+	// 算力归因段（specs v0.9 §3.3，T13）：启动时对生效配置算指纹（截断 8B）
+	buildTag := config.BuildTag()
+	configHash := cfg.Fingerprint()
 	logger, _ := zap.NewProduction()
 	defer logger.Sync()
+	logger.Info("attribution computed",
+		zap.String("impl_id", "3 (AIC_IMPL_BIZFLOW_CLOUD)"),
+		zap.String("impl_build_tag", buildTag),
+		zap.String("config_hash", configHash),
+	)
 
 	pgDB, err := db.NewPostgres(cfg.Postgres)
 	if err != nil {
@@ -89,7 +97,7 @@ func main() {
 	querySvc := service.NewQueryService(pgDB)
 
 	// handlers
-	health := handler.NewHealthHandler(pgDB, rdb)
+	health := handler.NewHealthHandler(pgDB, rdb).WithAttribution(buildTag, configHash)
 	trace := handler.NewTraceHandler(traceSvc)
 	authHandler := handler.NewAuthHandler(userStore, cfg.JWT)
 	transaction := handler.NewTransactionHandler(querySvc)

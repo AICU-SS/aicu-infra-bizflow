@@ -2,8 +2,10 @@
 //
 // 算法：SHA-256 占位（specs v0.9 §3.4；真机 SM2/SM3 国密合规后替换）。
 // 哈希输入域（specs v0.9 §3.4）：prev_hash ‖ 固定头(version..len)
-//             ‖ 判决核状态段（支付域置 null、长度 0，序列化省略）‖ 算力归因(impl_id..config_hash)
-//             ‖ payload(biz_flow_id..txn_result) ‖ clock_trust
+//
+//	‖ 判决核状态段（支付域置 null、长度 0，序列化省略）‖ 算力归因(impl_id..config_hash)
+//	‖ payload(biz_flow_id..txn_result) ‖ clock_trust
+//
 // clock_trust 显式入参：翻标记 = 断链（specs v0.9 §3.4）。
 package ledger
 
@@ -16,21 +18,29 @@ import (
 
 // 算力归因：实现标识（specs v0.9 §3.3 枚举；AIC_IMPL_*）
 const (
-	ImplSSSim      uint8 = 0 // tools/ss-sim (ss_neuron.c)      — AIC_IMPL_SS_SIM
-	ImplFirmware   uint8 = 1 // firmware (neuron_lif.c)         — AIC_IMPL_FIRMWARE
-	ImplCaneCloud  uint8 = 2 // cane 云端                       — AIC_IMPL_CANE_CLOUD
-	ImplBizflow    uint8 = 3 // bizflow 云端                    — AIC_IMPL_BIZFLOW_CLOUD
+	ImplSSSim     uint8 = 0 // tools/ss-sim (ss_neuron.c)      — AIC_IMPL_SS_SIM
+	ImplFirmware  uint8 = 1 // firmware (neuron_lif.c)         — AIC_IMPL_FIRMWARE
+	ImplCaneCloud uint8 = 2 // cane 云端                       — AIC_IMPL_CANE_CLOUD
+	ImplBizflow   uint8 = 3 // bizflow 云端                    — AIC_IMPL_BIZFLOW_CLOUD
 	// 注：草案级曾误将 ImplBizflow 与 ImplCaneCloud 同置 2（"云端=2"含糊），违背枚举唯一性；
 	// 定稿据 specs v0.9 唯一枚举修正为 3。
 )
 
 // ---- 定长写入辅助（避免 binary.Write 的 error 返回值噪音）----
 
-func putU8(b *[]byte, v uint8)  { *b = append(*b, v) }
-func putU32(b *[]byte, v uint32) { var t [4]byte; binary.BigEndian.PutUint32(t[:], v); *b = append(*b, t[:]...) }
-func putU64(b *[]byte, v uint64) { var t [8]byte; binary.BigEndian.PutUint64(t[:], v); *b = append(*b, t[:]...) }
+func putU8(b *[]byte, v uint8) { *b = append(*b, v) }
+func putU32(b *[]byte, v uint32) {
+	var t [4]byte
+	binary.BigEndian.PutUint32(t[:], v)
+	*b = append(*b, t[:]...)
+}
+func putU64(b *[]byte, v uint64) {
+	var t [8]byte
+	binary.BigEndian.PutUint64(t[:], v)
+	*b = append(*b, t[:]...)
+}
 func putI64(b *[]byte, v int64)  { putU64(b, uint64(v)) }
-func putStr(b *[]byte, s string)  { *b = append(*b, s...) }
+func putStr(b *[]byte, s string) { *b = append(*b, s...) }
 func putHash(b *[]byte, s string) {
 	if s == "" {
 		return
@@ -87,7 +97,9 @@ func VerifyContinuity(recHash, prevHash, tailHash string, seq, tailSeq uint32) e
 }
 
 // GenesisHash 创世哈希（T4 §4.2）：SHA256(device_id || "genesis")。
-// 用于初始化 device_ledger_anchor.chain_tail_hash（首条记录 prev_hash 为空=创世）。
+// 用于初始化 device_ledger_anchor.chain_tail_hash。
+// 首条记录的 prev_hash 必须填本值（非空串）才能通过 VerifyContinuity——
+// 与 cane 域首条 prev_hash 填 CaneGenesisHash() 同理（T12 实测确认）。
 func GenesisHash(deviceID string) string {
 	sum := sha256.Sum256([]byte(deviceID + "genesis"))
 	return hex.EncodeToString(sum[:])
@@ -105,7 +117,9 @@ func CaneGenesisHash() string {
 // ComputeCaneRecordHash 复刻 cane 设备侧链式哈希输入域（路线 A 云端验算用）。
 //
 // 精确对齐 lightapp_witness.c:wit_build_input 的字节布局：
-//   prev(32) ‖ seq(4 BE) ‖ ts_uptime_ms(8 BE) ‖ clock_trust(4 BE) ‖ len(4 BE) ‖ payload
+//
+//	prev(32) ‖ seq(4 BE) ‖ ts_uptime_ms(8 BE) ‖ clock_trust(4 BE) ‖ len(4 BE) ‖ payload
+//
 // 仅用于云端复现 cane 真机记录的哈希自洽校验；不改动 cane-sdk / specs。
 // 注意：cane 的 clock_trust 为 4B（uint32），与 bizflow 封套的 1B 不同（T7 断裂点 #3）。
 func ComputeCaneRecordHash(prevHash string, seq uint32, tsUptimeMs uint64,

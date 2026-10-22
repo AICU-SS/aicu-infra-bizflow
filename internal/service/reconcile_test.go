@@ -15,8 +15,8 @@ import (
 
 type mockLedgerStore struct {
 	anchors  map[string]*model.DeviceLedgerAnchor
-	records  map[string]*model.LedgerRecord // biz_flow_id -> rec
-	byClient map[string]*model.LedgerRecord // client_req_id|device_id -> rec
+	records  map[string]*model.LedgerRecord   // biz_flow_id -> rec
+	byClient map[string]*model.LedgerRecord   // client_req_id|device_id -> rec
 	bySeq    map[string][]*model.LedgerRecord // device_id -> recs (sorted)
 	keys     map[int32]*model.CaneVerifyKey
 	orders   []*model.WorkOrder
@@ -82,6 +82,19 @@ func (m *mockLedgerStore) CreateWorkOrder(_ context.Context, wo *model.WorkOrder
 	return nil
 }
 func (m *mockLedgerStore) IngestAtomic(_ context.Context, rec model.LedgerRecord, origin string) error {
+	// 模拟 gorm 事务语义：进入事务时快照，事务函数返回错误则整体回滚——
+	// **包括事务内已经写入的工单**。T12 在真 PG 上发现的 bug 正是"异常工单写在
+	// 主事务内、随 ErrLedgerBroken 的回滚一起丢失"；mock 若不建模回滚语义，
+	// 这类缺陷在单测层完全不可见（旧 mock 即如此，故长期带病通过）。
+	snap := m.snapshot()
+	broken := func(reason string) error {
+		m.restore(snap) // 主事务回滚：事务内的写入全部作废
+		// 生产实现在回滚之后用独立事务补写异常工单（ledger_repo.go: writeBrokenWorkOrder），
+		// 因此工单在回滚后仍然落库——这里如实建模该顺序。
+		m.orders = append(m.orders, brokenWO(rec, reason))
+		return ErrLedgerBroken
+	}
+
 	if origin != "cane" {
 		computed := ledger.ComputeRecordHash(
 			rec.PrevHash, rec.Version, rec.Seq, rec.TsUptimeMs, rec.TsUtc,
@@ -89,8 +102,7 @@ func (m *mockLedgerStore) IngestAtomic(_ context.Context, rec model.LedgerRecord
 			rec.BizFlowID, rec.ClientReqID, rec.AmountFen, rec.PayType, rec.FlowState, rec.TxnResult,
 		)
 		if computed != rec.Hash {
-			m.orders = append(m.orders, brokenWO(rec, "hash mismatch"))
-			return ErrLedgerBroken
+			return broken("hash mismatch")
 		}
 	}
 	var tailHash string
@@ -106,8 +118,7 @@ func (m *mockLedgerStore) IngestAtomic(_ context.Context, rec model.LedgerRecord
 		}
 	}
 	if err := ledger.VerifyContinuity(rec.Hash, rec.PrevHash, tailHash, rec.Seq, tailSeq); err != nil {
-		m.orders = append(m.orders, brokenWO(rec, err.Error()))
-		return ErrLedgerBroken
+		return broken(err.Error())
 	}
 	cp := rec
 	_ = m.CreateRecord(context.Background(), &cp)
@@ -115,6 +126,56 @@ func (m *mockLedgerStore) IngestAtomic(_ context.Context, rec model.LedgerRecord
 		DeviceID: rec.DeviceID, ChainTailHash: rec.Hash, ChainTailSeq: rec.Seq,
 	})
 	return nil
+}
+
+// mockSnapshot mockLedgerStore 的可还原快照（浅拷贝足够：实现从不透过指针改值）
+type mockSnapshot struct {
+	anchors  map[string]*model.DeviceLedgerAnchor
+	records  map[string]*model.LedgerRecord
+	byClient map[string]*model.LedgerRecord
+	bySeq    map[string][]*model.LedgerRecord
+	keys     map[int32]*model.CaneVerifyKey
+	orders   []*model.WorkOrder
+}
+
+func (m *mockLedgerStore) snapshot() mockSnapshot {
+	cloneAnchors := make(map[string]*model.DeviceLedgerAnchor, len(m.anchors))
+	for k, v := range m.anchors {
+		cloneAnchors[k] = v
+	}
+	cloneRecords := make(map[string]*model.LedgerRecord, len(m.records))
+	for k, v := range m.records {
+		cloneRecords[k] = v
+	}
+	cloneByClient := make(map[string]*model.LedgerRecord, len(m.byClient))
+	for k, v := range m.byClient {
+		cloneByClient[k] = v
+	}
+	cloneKeys := make(map[int32]*model.CaneVerifyKey, len(m.keys))
+	for k, v := range m.keys {
+		cloneKeys[k] = v
+	}
+	bySeq := make(map[string][]*model.LedgerRecord, len(m.bySeq))
+	for k, v := range m.bySeq {
+		bySeq[k] = append([]*model.LedgerRecord(nil), v...)
+	}
+	return mockSnapshot{
+		anchors:  cloneAnchors,
+		records:  cloneRecords,
+		byClient: cloneByClient,
+		bySeq:    bySeq,
+		keys:     cloneKeys,
+		orders:   append([]*model.WorkOrder(nil), m.orders...),
+	}
+}
+
+func (m *mockLedgerStore) restore(s mockSnapshot) {
+	m.anchors = s.anchors
+	m.records = s.records
+	m.byClient = s.byClient
+	m.bySeq = s.bySeq
+	m.keys = s.keys
+	m.orders = s.orders
 }
 
 type mockFlowStore struct {
@@ -249,7 +310,7 @@ func TestReconcile_EvidenceFail(t *testing.T) {
 	s.keys[0] = &model.CaneVerifyKey{PubkeyIdx: 0, VerifyKey: keyHex, Alg: "hmac-sha256-sim"}
 	resp, err := svc.Query(context.Background(), ReconcileReq{
 		DeviceID: "DEV_A", BizFlowID: "BF2",
-		PubkeyIdx:   0,
+		PubkeyIdx:    0,
 		EvidenceSign: "deadbeef", EvidenceMsg: "x",
 	})
 	if err != nil {

@@ -111,15 +111,34 @@ func (e *CashierEngineImpl) InitFlow(ctx context.Context, req engine.InitFlowReq
 }
 
 // AdvanceStep 状态机推进（防乱序 + CAS 防并发重复推进）
+//
+// 幂等（T12 修复）：目标步已达成时视为成功空操作。MQTT 是 at-least-once 投递，
+// 设备重投 / 报文迟到是常态；此类良性重复必须与真实乱序区分开——否则每笔重投
+// 都会落一条 step_*_fail 异常工单，把噪音混进真正的异常队列、掩盖真问题。
+// 判定：当前步 == 目标步，或当前步已沿正常路径越过目标步（已 Done 又收到 Paid）。
+// Abnormal(9) 脱离正常路径，不参与豁免——异常流上再收到 confirm 仍然报错。
 func (e *CashierEngineImpl) AdvanceStep(ctx context.Context, bizFlowID string, toStep int) error {
 	tf, err := e.flowRepo.GetByBizFlowID(ctx, bizFlowID)
 	if err != nil {
 		return err
 	}
+	if alreadyReached(tf.BizStep, toStep) {
+		return nil // 幂等空操作：不重复推进、不落异常工单
+	}
 	if !e.sm.CanTransition(tf.BizStep, toStep) {
 		return errors.New("invalid step transition")
 	}
 	return e.flowRepo.UpdateStep(ctx, tf.FlowID, tf.BizStep, toStep, stepToStatus(toStep))
+}
+
+// alreadyReached 判断目标步是否已达成（幂等空操作条件）。
+// 正常路径为 Pending(1) → Paid(2) → Done(3)；Abnormal(9) 不在此序列上。
+func alreadyReached(current, target int) bool {
+	if current == target {
+		return true
+	}
+	return current == engine.StepDone &&
+		target != engine.StepAbnormal && target < engine.StepDone
 }
 
 // Complete 主库落库完成 + 异步触发 HookChain（不阻塞主流程）

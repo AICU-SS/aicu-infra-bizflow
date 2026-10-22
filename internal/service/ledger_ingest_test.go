@@ -61,6 +61,13 @@ func TestIngest_Broken(t *testing.T) {
 	if len(s.orders) != 1 || s.orders[0].OrderType != "abnormal_ledger" {
 		t.Fatalf("want 1 abnormal_ledger work order, got %d", len(s.orders))
 	}
+	// 回滚校验：失败摄入不得留下任何记录/锚点变更（mock 已建模 gorm 事务语义）
+	if a, _ := s.GetAnchor(context.Background(), "DEV_B"); a == nil || a.ChainTailSeq != 1 {
+		t.Fatalf("断链后锚点应仍为 seq 1，实际 %+v", a)
+	}
+	if len(s.records) != 1 {
+		t.Fatalf("断链后 records 应仍为 1，实际 %d", len(s.records))
+	}
 }
 
 func TestIngest_HashMismatch(t *testing.T) {

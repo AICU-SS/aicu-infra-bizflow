@@ -87,14 +87,27 @@ func (r *LedgerRecordRepo) CreateWorkOrder(ctx context.Context, wo *model.WorkOr
 	return r.db.WithContext(ctx).Create(wo).Error
 }
 
+// brokenRecordError 断链/篡改的内部载体：把记录与原因带出事务，
+// 使异常工单能在主事务回滚之后用独立事务落库（T12 修复）。
+type brokenRecordError struct {
+	rec    model.LedgerRecord
+	reason string
+}
+
+func (e *brokenRecordError) Error() string { return "ledger: " + e.reason }
+
 // IngestAtomic 单条摄入事务（T4 §4.2 / 路线 A）：hash 自洽校验 → 续链判定 → 落库 + 更新锚点；
 // 断链/篡改 → 写 abnormal_ledger 工单并返回 ErrLedgerBroken（绝不放行）。
 //
 // origin 区分来源（路线 A）："cane" 源由调用方（IngestCane）完成 cane 域自洽校验，
 // 本函数仅做续链判定 + 落库，且锚点为空时尾值用 cane 域创世哈希（CaneGenesisHash）；
 // 其它（"bizflow" 等）走既有 bizflow 域自洽校验 + GenesisHash(deviceID) 创世。
+//
+// T12 修复：异常工单原先写在主事务内，而返回 ErrLedgerBroken 会令整个事务回滚，
+// 工单被一起撤掉——「断链绝不放行」做到了，但「断链必须留痕」（T4 §4.2）静默失效。
+// 现改为：事务内只做判定并带出 brokenRecordError，工单在回滚后用独立事务补写。
 func (r *LedgerRecordRepo) IngestAtomic(ctx context.Context, rec model.LedgerRecord, origin string) error {
-	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := &LedgerRecordRepo{db: tx}
 		// hash 自洽校验（bizflow 源；cane 源已在 IngestCane 完成设备侧校验）
 		if origin != "cane" {
@@ -104,10 +117,7 @@ func (r *LedgerRecordRepo) IngestAtomic(ctx context.Context, rec model.LedgerRec
 				rec.BizFlowID, rec.ClientReqID, rec.AmountFen, rec.PayType, rec.FlowState, rec.TxnResult,
 			)
 			if computed != rec.Hash {
-				if werr := repo.CreateWorkOrder(ctx, brokenWO(rec, "hash mismatch")); werr != nil {
-					return werr
-				}
-				return ErrLedgerBroken
+				return &brokenRecordError{rec: rec, reason: "hash mismatch"}
 			}
 		}
 		anchor, err := repo.GetAnchor(ctx, rec.DeviceID)
@@ -129,10 +139,7 @@ func (r *LedgerRecordRepo) IngestAtomic(ctx context.Context, rec model.LedgerRec
 		}
 		// 续链判定（方向 A §3.4 / T4 §4.2）
 		if err := ledger.VerifyContinuity(rec.Hash, rec.PrevHash, tailHash, rec.Seq, tailSeq); err != nil {
-			if werr := repo.CreateWorkOrder(ctx, brokenWO(rec, err.Error())); werr != nil {
-				return werr
-			}
-			return ErrLedgerBroken
+			return &brokenRecordError{rec: rec, reason: err.Error()}
 		}
 		if err := repo.CreateRecord(ctx, &rec); err != nil {
 			return err
@@ -142,6 +149,24 @@ func (r *LedgerRecordRepo) IngestAtomic(ctx context.Context, rec model.LedgerRec
 			ChainTailHash: rec.Hash,
 			ChainTailSeq:  rec.Seq,
 		})
+	})
+
+	// 断链/篡改：主事务已回滚，此处用独立事务补写异常工单（绝不被回滚撤掉）
+	var broken *brokenRecordError
+	if errors.As(err, &broken) {
+		if werr := r.writeBrokenWorkOrder(ctx, broken.rec, broken.reason); werr != nil {
+			return werr
+		}
+		return ErrLedgerBroken
+	}
+	return err
+}
+
+// writeBrokenWorkOrder 以独立事务写断链/篡改异常工单。
+// 独立事务是必需的：调用方主事务此时已回滚，若共用同一连接会写入失败或被撤销。
+func (r *LedgerRecordRepo) writeBrokenWorkOrder(ctx context.Context, rec model.LedgerRecord, reason string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		return (&LedgerRecordRepo{db: tx}).CreateWorkOrder(ctx, brokenWO(rec, reason))
 	})
 }
 

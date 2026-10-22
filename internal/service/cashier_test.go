@@ -247,3 +247,33 @@ func TestQueryService_TenantIsolation(t *testing.T) {
 type fakeIDGenerator string
 
 func (f fakeIDGenerator) BizFlowID() string { return string(f) }
+
+// ---- TestAlreadyReached 幂等空操作判定（T12 修复） ----
+// MQTT 是 at-least-once 投递，设备重投 confirm 是常态。此类良性重复必须是成功
+// 空操作，而不是 "invalid step transition" + 一条 step_paid_fail 异常工单——
+// 否则良性重复会混进真正的异常队列、掩盖真问题。但豁免不能扩大到真实乱序。
+func TestAlreadyReached(t *testing.T) {
+	cases := []struct {
+		name    string
+		current int
+		target  int
+		want    bool
+	}{
+		{"同一步重复推进", engine.StepPaid, engine.StepPaid, true},
+		{"已 Done 重复 Complete", engine.StepDone, engine.StepDone, true},
+		{"已 Done 收到迟到 Paid 报文", engine.StepDone, engine.StepPaid, true},
+		{"Pending 推进到 Paid（首次）", engine.StepPending, engine.StepPaid, false},
+		{"Paid 推进到 Done（首次）", engine.StepPaid, engine.StepDone, false},
+		{"Pending 直接跳 Done（真实乱序）", engine.StepPending, engine.StepDone, false},
+		{"Done 回退 Paid 之外的 Paid→Pending", engine.StepPaid, engine.StepPending, false},
+		{"Abnormal 流收到 Paid（不豁免）", engine.StepAbnormal, engine.StepPaid, false},
+		{"Abnormal 流收到 Done（不豁免）", engine.StepAbnormal, engine.StepDone, false},
+		{"Abnormal 重复登记 Abnormal（幂等，同 T10 R4）", engine.StepAbnormal, engine.StepAbnormal, true},
+	}
+	for _, tc := range cases {
+		if got := alreadyReached(tc.current, tc.target); got != tc.want {
+			t.Errorf("%s: alreadyReached(%d,%d)=%v, want %v",
+				tc.name, tc.current, tc.target, got, tc.want)
+		}
+	}
+}

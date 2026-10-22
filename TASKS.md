@@ -22,7 +22,7 @@
 **当前：**
 
 ```
-（空 —— T10 代码审查 + T11 测试补强已收工，见 §6；下一优先：T14 修复 B1 幂等）
+（空 —— T14 已收工，记录移入 §6）
 ```
 
 ---
@@ -61,7 +61,7 @@
 | T11 | 测试补强（矩阵 + 执行） | 小玄子（设计+编码）/ 本地执行 | ✅ 已完成（2026-10-22，本地 go1.26.7） | 产出 `docs/T11-测试补强矩阵与执行.md`；新增纯逻辑用例 **35 例**（middleware 10 / mqtt 9 / id 6 / router 5 / service 5），覆盖此前零测试的 `middleware`/`mqtt`/`id`/`router` 与状态机/租户集合原子；`go build`/`go vet`/`go test ./...` 全绿。依赖 DB 的 `handler`（Health/Transaction/Trace/DeviceInit）与端到端仍未覆盖（需 Docker），已在矩阵标注；T10 **B1** 复现用例需 DB，未编写（判定仍为静态走读） |
 | T12 | 端到端联调（见证链段） | 用户（本地 Docker）/ 小玄子（备料） | ⚪ 阻塞（逻辑层已单测覆盖） | `cmd/e2e` 已覆盖 HTTP+MQTT 主链路；T7 路线 A 后 cane 摄入逻辑已由 `ledger_ingest_cane_test.go` 单测覆盖（首链/续链/篡改/格式错/断链/magic 守卫）；运行时全链路（真 PG/Redis/MQTT）联调仍须 Docker Desktop + Go（本地无 Docker） |
 | T13 | config_hash 实际取值 | 小玄子（设计）/ 本地（编码） | ⚪ 未开工 | 启动时对生效配置算指纹截断 8B 填入算力归因段（specs v0.9 §3.3 预留，当前恒空）；本地 go1.26.7 已就绪，可本地编码+测试 |
-| T14 | **修复 T10 B1：`StatHook` 幂等**（审查阻断项） | 小玄子（编码）/ 本地（测试） | 🔴 待办（最高优先） | `internal/service/hook.go:96-134`：`StatHook.AfterComplete` 仅在非 done 时跳过，**done 态重复执行会重复累加** `stat_value`，违反红线 #4（禁止非幂等）。改为「先查本 biz_flow_id 是否已有统计留痕再累加」（与 `InsuranceHook`/`ReconcileHook` 同构）；复现用例需 DB/sqlmock，DB 就绪前以单测+代码走读验证 |
+| T14 | **修复 T10 B1：`StatHook` 幂等**（审查阻断项） | 小玄子（编码）/ 本地（测试） | ✅ 已完成（2026-10-22） | 产出 `internal/service/hook.go`（`StatHook` 全段重写）+ `internal/service/hook_stat_test.go`（9 例）。修法：幂等判据由 `BizStep` 改为 `work_order(order_type='stat')` 留痕（与 `InsuranceHook`/`ReconcileHook` 同构）；「查留痕→累加→写留痕」入同一事务；依赖抽窄接口 `statStore`/`statTxStore`（生产实现只做 gorm 转发）使 B1 可内存 mock 单测复现。**反向验证**：拆掉守卫后 B1 用例失败于 3×/2× 金额，证明非陪跑。`go build`/`go vet`/`go test ./... -count=1`/`-race` 全绿。残余限制（未私改）：并发双累加需 `work_order` 加 `(biz_flow_id, order_type)` 唯一索引（基础表冻结，待拍板）；新发现 **A4**（`stat_date` 取 UTC 自然日）待拍板；真 PG 事务行为待 T12 联调 |
 
 ## 4. 交互协议
 
@@ -81,6 +81,7 @@
 
 ## 6. 完成记录
 
+- **2026-10-22（T14）**：小玄子（WorkBuddy）修复 T10 唯一阻断项 **B1**（`StatHook` 幂等缺失，done 态重跑重复累加金额，违反红线 #4）。修改 `internal/service/hook.go`：`StatHook` 全段重写——幂等判据由「`BizStep != done`」改为「`work_order` 按 `(biz_flow_id, order_type='stat')` 留痕 count-then-act」（与 `InsuranceHook`/`ReconcileHook` 同构）；「查留痕 → 累加/创建 → 写留痕」收进同一 gorm 事务，消除半应用状态；`order_type` 用常量防拼写漂移；留痕 `status='done'` 不污染待办工单视图。为让 B1 可单测复现（T11 当时判「需 DB 未补」），把依赖抽为窄接口 `statStore`（读侧 3 + `InTx`）/ `statTxStore`（写侧 5），生产实现 `statStoreGORM`/`statTxStoreGORM` 只做 gorm 转发。新增 `internal/service/hook_stat_test.go` **9 例**（B1 重放不翻倍 / 重启补跑不翻倍 / 首次建行+冗余字段 / 同日第二笔正常累加 / 非 stat 留痕不阻断 / 非 done 跳过 / 留痕写失败回滚 / 读侧错误上传 / 留痕可审计）；**反向验证**：临时拆守卫后 B1 两例分别失败于 `37.50`（3×12.50）与 `199.98`（2×99.99），证明用例真能抓 B1。`go build`/`go vet`/`go test ./... -count=1`/`-race` 全绿（本地 go1.26.7）。**另发现存量 gofmt 不合规 13 文件**（T7/T11 提交时引入，`gofmt -l` 可复现）；本次只格式化本次新增/修改文件，未做全仓重排以免混入无关 diff，建议后续单独一轮收口。同步更新 `docs/T10-代码审查记录.md`（B1 → 已修复 + 残余限制 + 新发现 **A4** `stat_date` UTC 口径）、`docs/T11-测试补强矩阵与执行.md`（B1 复现用例 → ✅ 已补 + 更正「需 DB」判定）、README。**未私改**：`work_order` 加唯一索引（基础表冻结，红线 #1）、`stat_date` 时区口径，均留待拍板。
 - **2026-10-22（T10+T11）**：小玄子（WorkBuddy）完成 T10 代码审查 + T11 测试补强。T10：产出 `docs/T10-代码审查记录.md`，红线九条逐条自检（8 合规 / 1 破口），问题分级 **B1 阻断 1**（`StatHook` 幂等缺失，done 态重跑重复累加金额，违反红线 #4）+ A 建议 3（HTTP 见证端点缺 nonce 去重 / 雪花 nodeID 静默截断 / cane `clock_trust` uint8 承载 4B）+ R 记录 5（supervisor 组不套 Tenant 系有意设计等）；T7 路线 A 新码一并自查。T11：产出 `docs/T11-测试补强矩阵与执行.md`，新增纯逻辑用例 **35 例**（middleware 10 / mqtt 9 / id 6 / router 5 / service 5），此前零测试的 `middleware`/`mqtt`/`id`/`router` 已覆盖；`go build`/`go vet`/`go test ./...` 全绿（本地 go1.26.7）。新增 **T14** 承接 B1 修复；依赖 DB 的 handler/端到端用例与 B1 复现用例仍未覆盖（需 Docker/PG），已如实标注。
 - **2026-10-21（T7 设计+路线A实现）**：小玄子（WorkBuddy）完成 T7 全流程。设计见 `docs/T7-cane-bizflow摄入协议对齐.md`；实现（用户拍板 **路线 A + biz_flow_id=deviceID-seq**）：`ledger.ComputeCaneRecordHash`/`CaneGenesisHash`（复刻 `lightapp_witness.c`）+ `IngestAtomic` origin 感知（cane 域自洽校验 + cane genesis 锚点）+ `IngestCane`（解码 `payload_hex`→`cane_txn_t` 16B→业务字段映射）+ handler 按 `origin` 分流；新增 cane 单测 6 例（首链/续链/篡改/格式错/断链/magic 守卫）全绿，`go build`/`go vet`/`go test ./...` 全绿（go1.26.7 本地）。**不私改 cane/specs**；路线 B 留作终态归一待许可。
 - **2026-10-21（T7 设计）**：小玄子（WorkBuddy）完成 T7 设计。交付 `docs/T7-cane-bizflow摄入协议对齐.md`（三方输入域逐字段对比 + 4 断裂点 + cane_txn_t 16B 布局与字段映射 + 路线 A/B/C + 路线 A 落地草案 + 待拍板项）+ `tools/t7_verify.py`（Python 复刻双方序列化与 SHA-256，**实证**断裂点：同记录双域哈希 `743d...`≠`f5bf...`、genesis 双标签不一致）。纠正环境误判：本地实测已具备 `go1.26.7`（TASKS §2 已回写 ✅）。

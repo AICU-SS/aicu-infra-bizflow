@@ -24,10 +24,10 @@ func TestStateMachine_LegalTransitions(t *testing.T) {
 func TestStateMachine_IllegalTransitions(t *testing.T) {
 	sm := NewStateMachine()
 	cases := []struct{ from, to int }{
-		{engine.StepPending, engine.StepDone},   // 跳步：不可 Pending 直接 Done
-		{engine.StepPaid, engine.StepPending},   // 回退：不可
-		{engine.StepDone, engine.StepPaid},      // 终态回退：不可
-		{engine.StepDone, engine.StepDone},      // 终态自转移：不可
+		{engine.StepPending, engine.StepDone},    // 跳步：不可 Pending 直接 Done
+		{engine.StepPaid, engine.StepPending},    // 回退：不可
+		{engine.StepDone, engine.StepPaid},       // 终态回退：不可
+		{engine.StepDone, engine.StepDone},       // 终态自转移：不可
 		{engine.StepPending, engine.StepPending}, // 自转移：不可
 	}
 	for _, c := range cases {

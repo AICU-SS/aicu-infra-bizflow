@@ -52,13 +52,13 @@ func do(r *gin.Engine, method, path, token string) *httptest.ResponseRecorder {
 func TestRouter_ProtectedRoutesRegistered(t *testing.T) {
 	r := newTestRouter()
 	want := map[string]string{
-		"/health":                        "GET",
-		"/api/auth/login":                "POST",
-		"/api/devices/init":              "POST",
-		"/api/reconcile/query":           "POST",
-		"/api/ledger/ingest":             "POST",
-		"/api/transactions":              "GET",
-		"/api/transactions/:biz_flow_id": "GET",
+		"/health":                               "GET",
+		"/api/auth/login":                       "POST",
+		"/api/devices/init":                     "POST",
+		"/api/reconcile/query":                  "POST",
+		"/api/ledger/ingest":                    "POST",
+		"/api/transactions":                     "GET",
+		"/api/transactions/:biz_flow_id":        "GET",
 		"/api/supervisor/devices/:id/lifecycle": "GET",
 	}
 	got := map[string]string{}

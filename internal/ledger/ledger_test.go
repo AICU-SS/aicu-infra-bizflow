@@ -5,21 +5,21 @@ import "testing"
 func sampleRecord(prevHash string, seq uint32) string {
 	return ComputeRecordHash(
 		prevHash,
-		1,                       // version
-		seq,                     // seq
-		1000*uint64(seq),        // ts_uptime_ms
+		1,                        // version
+		seq,                      // seq
+		1000*uint64(seq),         // ts_uptime_ms
 		1700000000000+int64(seq), // ts_utc
-		1,                       // clock_trust in-window
-		0,                       // len (不参与判定)
-		ImplBizflow,             // impl_id
-		"v0.1",                  // impl_build_tag
-		"",                      // config_hash
-		"BF-0001",               // biz_flow_id
-		"cr-001",                // client_req_id
-		1000,                    // amount_fen
-		"wechat",                // pay_type
-		"PAID",                  // flow_state
-		"SUCCESS",               // txn_result
+		1,                        // clock_trust in-window
+		0,                        // len (不参与判定)
+		ImplBizflow,              // impl_id
+		"v0.1",                   // impl_build_tag
+		"",                       // config_hash
+		"BF-0001",                // biz_flow_id
+		"cr-001",                 // client_req_id
+		1000,                     // amount_fen
+		"wechat",                 // pay_type
+		"PAID",                   // flow_state
+		"SUCCESS",                // txn_result
 	)
 }
 
@@ -35,8 +35,8 @@ func TestComputeRecordHash_Deterministic(t *testing.T) {
 }
 
 func TestComputeRecordHash_ChainLinks(t *testing.T) {
-	genesis := sampleRecord("", 1)          // 首条：prev_hash 创世空
-	r2 := sampleRecord(genesis, 2)           // 第二条：prev = 第一条 hash
+	genesis := sampleRecord("", 1) // 首条：prev_hash 创世空
+	r2 := sampleRecord(genesis, 2) // 第二条：prev = 第一条 hash
 	r2Again := sampleRecord(genesis, 2)
 	if r2 != r2Again {
 		t.Fatal("same prev+seq must produce same hash")

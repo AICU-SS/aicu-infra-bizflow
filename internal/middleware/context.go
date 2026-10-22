@@ -10,9 +10,9 @@ import (
 type ctxKey string
 
 const (
-	CtxKeyUserID    ctxKey = "user_id"     // JWT 身份
-	CtxKeyRoleCode  ctxKey = "role_code"   // 当前会话角色
-	CtxKeyTenantSet ctxKey = "tenant_set"  // 用户可访问租户集合（DB 真值，不信任前端）
+	CtxKeyUserID    ctxKey = "user_id"    // JWT 身份
+	CtxKeyRoleCode  ctxKey = "role_code"  // 当前会话角色
+	CtxKeyTenantSet ctxKey = "tenant_set" // 用户可访问租户集合（DB 真值，不信任前端）
 )
 
 // Gin 取值 helper

@@ -166,4 +166,3 @@ func TestRequireRole_EmptyRoleForbidden(t *testing.T) {
 		t.Fatalf("want 403 when no role in context, got %d", w.Code)
 	}
 }
-

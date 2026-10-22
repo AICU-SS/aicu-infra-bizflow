@@ -12,17 +12,17 @@ import (
 	"gorm.io/gorm"
 
 	"bizflow/internal/engine"
-	mqttpkg "bizflow/internal/mqtt"
 	"bizflow/internal/model"
+	mqttpkg "bizflow/internal/mqtt"
 )
 
 // MQTTService MQTT 消费业务接入
 // 定稿落地：
-//   * topic 结构：bizflow/{biz_type}/{device_id}/{action}
-//   * action：confirm / status / abnormal
-//   * init 走 HTTP，confirm/状态/异常走 MQTT
-//   * 验签：HMAC-SHA256(device_secret, payload)；ts ±300s 时间窗口；nonce Redis SETNX TTL 防重放
-//   * 第一阶段仅消费，不做共享订阅/集群（留第五阶段）
+//   - topic 结构：bizflow/{biz_type}/{device_id}/{action}
+//   - action：confirm / status / abnormal
+//   - init 走 HTTP，confirm/状态/异常走 MQTT
+//   - 验签：HMAC-SHA256(device_secret, payload)；ts ±300s 时间窗口；nonce Redis SETNX TTL 防重放
+//   - 第一阶段仅消费，不做共享订阅/集群（留第五阶段）
 type MQTTService struct {
 	db       *gorm.DB
 	rdb      *redis.Client

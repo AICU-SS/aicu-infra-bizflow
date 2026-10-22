@@ -22,7 +22,7 @@
 **当前：**
 
 ```
-（空 —— 小玄子 2026-10-22 T12+T13 已收工，登记移至 §6）
+- [进行中] 小玄子(WorkBuddy) · 2026-10-22 · internal/id/ / internal/handler/ / internal/middleware/ / internal/model/ / internal/router/ / internal/service/ / internal/ledger/（gofmt 收口，11 文件）/ TASKS.md / docs/T10-代码审查记录.md · 按工作量开工：gofmt 存量收口 + T10 A2（雪花 nodeID 越界告警）+ T10 A1（HTTP 见证端点 nonce 去重）
 ```
 
 ---

@@ -27,13 +27,13 @@ func mkCanePayload(t *testing.T, bizType, payType, result uint8, amountFen, reqI
 func mkCaneIngest(seq uint32, prevHash string, tsUptimeMs uint64, trust uint8, payload []byte) IngestRecord {
 	h := ledger.ComputeCaneRecordHash(prevHash, seq, tsUptimeMs, uint32(trust), payload)
 	return IngestRecord{
-		Origin:      "cane",
-		Seq:         seq,
-		TsUptimeMs:  tsUptimeMs,
-		ClockTrust:  trust,
-		PrevHash:    prevHash,
-		Hash:        h,
-		PayloadHex:  hex.EncodeToString(payload),
+		Origin:     "cane",
+		Seq:        seq,
+		TsUptimeMs: tsUptimeMs,
+		ClockTrust: trust,
+		PrevHash:   prevHash,
+		Hash:       h,
+		PayloadHex: hex.EncodeToString(payload),
 	}
 }
 

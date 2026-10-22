@@ -40,9 +40,9 @@ type ReconcileReq struct {
 	BizFlowID    string `json:"biz_flow_id"`
 	ClientReqID  string `json:"client_req_id"`
 	PubkeyIdx    int32  `json:"pubkey_idx"`
-	Ts           int64  `json:"ts"`          // 传输层 HMAC 时间窗
-	Nonce        string `json:"nonce"`       // 传输层防重放
-	Sign         string `json:"sign"`        // 传输层 HMAC（先过此验签，不降级）
+	Ts           int64  `json:"ts"`            // 传输层 HMAC 时间窗
+	Nonce        string `json:"nonce"`         // 传输层防重放
+	Sign         string `json:"sign"`          // 传输层 HMAC（先过此验签，不降级）
 	EvidenceSign string `json:"evidence_sign"` // 举证层：设备 Signing 签名（可选）
 	EvidenceMsg  string `json:"evidence_msg"`  // 举证层：被签报文原文
 }

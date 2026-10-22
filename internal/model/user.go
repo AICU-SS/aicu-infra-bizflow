@@ -4,12 +4,12 @@ import "time"
 
 // SysUser 用户（登录主体）
 type SysUser struct {
-	UserID        int64     `gorm:"column:user_id;primaryKey;autoIncrement" json:"user_id"`
-	Account       string    `gorm:"column:account;uniqueIndex;size:64" json:"account"`
-	PasswordHash  string    `gorm:"column:password_hash;size:255" json:"-"`
-	Status        string    `gorm:"column:status;size:32;default:active" json:"status"`
-	CreateTime    time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
-	UpdateTime    time.Time `gorm:"column:update_time;autoUpdateTime" json:"update_time"`
+	UserID       int64     `gorm:"column:user_id;primaryKey;autoIncrement" json:"user_id"`
+	Account      string    `gorm:"column:account;uniqueIndex;size:64" json:"account"`
+	PasswordHash string    `gorm:"column:password_hash;size:255" json:"-"`
+	Status       string    `gorm:"column:status;size:32;default:active" json:"status"`
+	CreateTime   time.Time `gorm:"column:create_time;autoCreateTime" json:"create_time"`
+	UpdateTime   time.Time `gorm:"column:update_time;autoUpdateTime" json:"update_time"`
 }
 
 func (SysUser) TableName() string { return "sys_user" }

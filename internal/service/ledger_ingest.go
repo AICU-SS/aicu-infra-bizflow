@@ -44,24 +44,24 @@ type IngestRecord struct {
 // ToModel 映射为 model.LedgerRecord（DeviceID 由外层统一注入）
 func (r IngestRecord) ToModel(deviceID string) model.LedgerRecord {
 	return model.LedgerRecord{
-		DeviceID:      deviceID,
-		Version:       r.Version,
-		Seq:           r.Seq,
-		TsUptimeMs:    r.TsUptimeMs,
-		TsUtc:         r.TsUtc,
-		ClockTrust:    r.ClockTrust,
-		Len:           r.Len,
-		PrevHash:      r.PrevHash,
-		Hash:          r.Hash,
-		ImplID:        r.ImplID,
-		ImplBuildTag:  r.ImplBuildTag,
-		ConfigHash:    r.ConfigHash,
-		BizFlowID:     r.BizFlowID,
-		ClientReqID:   r.ClientReqID,
-		AmountFen:     r.AmountFen,
-		PayType:       r.PayType,
-		FlowState:     r.FlowState,
-		TxnResult:     r.TxnResult,
+		DeviceID:     deviceID,
+		Version:      r.Version,
+		Seq:          r.Seq,
+		TsUptimeMs:   r.TsUptimeMs,
+		TsUtc:        r.TsUtc,
+		ClockTrust:   r.ClockTrust,
+		Len:          r.Len,
+		PrevHash:     r.PrevHash,
+		Hash:         r.Hash,
+		ImplID:       r.ImplID,
+		ImplBuildTag: r.ImplBuildTag,
+		ConfigHash:   r.ConfigHash,
+		BizFlowID:    r.BizFlowID,
+		ClientReqID:  r.ClientReqID,
+		AmountFen:    r.AmountFen,
+		PayType:      r.PayType,
+		FlowState:    r.FlowState,
+		TxnResult:    r.TxnResult,
 	}
 }
 
@@ -150,12 +150,12 @@ func mapCaneTxnToLedger(r IngestRecord, deviceID string, payload []byte) (model.
 		Hash:       r.Hash, // 保留 cane 域哈希
 		ImplID:     ledger.ImplCaneCloud,
 		// 算力归因：cane 设备侧无 build_tag/config_hash，留空（云端已知 impl_id=2）
-		BizFlowID:  deviceID + "-" + strconv.Itoa(int(r.Seq)),
+		BizFlowID:   deviceID + "-" + strconv.Itoa(int(r.Seq)),
 		ClientReqID: strconv.Itoa(int(reqID)),
-		AmountFen:  int64(amountFen),
-		PayType:    mapPayType(payType),
-		FlowState:  mapFlowState(result),
-		TxnResult:  mapTxnResult(result),
+		AmountFen:   int64(amountFen),
+		PayType:     mapPayType(payType),
+		FlowState:   mapFlowState(result),
+		TxnResult:   mapTxnResult(result),
 	}
 	return rec, nil
 }

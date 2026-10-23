@@ -82,3 +82,23 @@ func TestIngest_HashMismatch(t *testing.T) {
 		t.Fatalf("want ErrLedgerBroken, got %v", err)
 	}
 }
+
+// TestToModel_ClockTrustWidthGuard T10-A3：bizflow 源 wire 升宽 uint32 后，
+// 封套 1B 投影守卫——255 放行 / 256 拒载（不静默截断）。
+func TestToModel_ClockTrustWidthGuard(t *testing.T) {
+	base := IngestRecord{
+		Seq: 1, ClockTrust: 255, BizFlowID: "BF_W", ClientReqID: "CR_W",
+		PrevHash: ledger.GenesisHash("DEV_W"), Hash: "h",
+	}
+	m, err := base.ToModel("DEV_W")
+	if err != nil {
+		t.Fatalf("trust=255 应放行: %v", err)
+	}
+	if m.ClockTrust != 255 {
+		t.Fatalf("trust=255 投影应为 255, got %d", m.ClockTrust)
+	}
+	base.ClockTrust = 256
+	if _, err := base.ToModel("DEV_W"); err == nil {
+		t.Fatal("trust=256 应拒载（封套 1B）")
+	}
+}

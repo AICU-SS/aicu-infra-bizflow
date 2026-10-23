@@ -45,13 +45,15 @@
 
 **关键字节序差异的连带后果**：bizflow 多 `version`/`ts_utc`/`算力归因段` 且 `clock_trust` 为 1B（cane 为 4B），从 `clock_trust` 段起双方字节流完全错位；payload 更因「cane 16B 定长二进制」vs「bizflow 多字符串无长度前缀拼接」彻底不可比。故实测哈希必不一致（见 §0）。
 
+> **后续更新（T10-A3 修复，2026-10-23）**：宽度断裂的 bizflow 侧成因——ingest wire 字段 `ClockTrust` 曾窄为 `uint8`——已修复：wire 层升宽 `uint32`（取两域之宽），cane 域重算直接消费 4B 值；落 bizflow 封套（1B 列）前设**显式守卫**，超宽值拒载（`ErrLedgerBroken` + 工单留痕）而非静默截断。cane 侧 4B 与 bizflow 封套 1B 的差异本身仍在（路线 B 的归一对象），但「cane 记录摄不进 / 被截断造假」的风险已闭环。详见 §5-7 与 §8。
+
 ---
 
 ## 2. 四个断裂点（按阻断性）
 
 1. **输入域构成不同（阻断）**：bizflow 比 cane 多 `version`/`ts_utc`/`算力归因段`，`clock_trust` 宽度 1B vs 4B → 字节流错位 → `IngestAtomic` 自洽校验必失败。
 2. **genesis 标签不同（阻断）**：cane 首条 `prev_hash` = 固定域标签哈希（设备无关）；bizflow 锚点空时尾值 = 设备相关哈希 → 首条摄入即断链（实证见 §0）。
-3. **clock_trust 宽度不同（随 #1 一并断）**：cane 4B / bizflow 1B。
+3. **clock_trust 宽度不同（随 #1 一并断）**：cane 4B / bizflow 封套 1B。**bizflow wire 字段已于 2026-10-23 升宽 uint32（T10-A3 修复）**，ingest 层不再因宽度丢失 cane 信任值；封套投影守卫见 §5-7。
 4. **payload 序列化不同（随 #1 一并断 + 语义缺口）**：cane 16B 定长二进制（`cane_txn_t`）vs bizflow 6 字段字符串拼接；且字段语义映射未定义（见 §3）。
 
 ---
@@ -99,6 +101,7 @@ magic(2, "TC") | biz_type(1) | pay_type(1) | result(1) | rsv(1)
 4. **锚点兼容（断裂点 2）**：设备首次 cane 摄入且锚点空时，尾值 = `CaneGenesisHash()`（非 `GenesisHash(deviceID)`）；首条 `prev_hash` 必须 == cane genesis，否则断链。
 5. **映射（§3 表）**：cane 域验算通过后，按映射构造 `model.LedgerRecord`（`impl_id=2` AIC_IMPL_CANE_CLOUD，其余填映射值 + `biz_flow_id` 用 §6-① 决策）。
 6. **测试（本地可跑，go1.26.7 已就绪）**：`ledger_test.go` 加 cane 域用例（用 §0 实证的 `743d...` 做黄金向量）；`ledger_ingest_test.go` 加 cane fixture 摄入端到端用例。
+7. **wire 宽度约束（T10-A3，2026-10-23 修复）**：`IngestRecord.ClockTrust` 由 `uint8` 升宽 `uint32`（取两域之宽），cane 域重算 `ComputeCaneRecordHash(..., clockTrust, ...)` 直接消费 4B 值；转 `model.LedgerRecord` 投影回封套 1B 前**显式守卫**——`>255` 返回 `ErrLedgerBroken`，cane 路径由 service 写 `abnormal_ledger` 工单、bizflow 路径记 broken 计数（fail-closed 留痕），**绝不静默截断**。cane 专版 `mapCaneTxnToLedger` 设同款守卫（cane 专版错误文案）。测试 4 例：`TestIngestCane_ClockTrustDomainEndToEnd`（0/1 端到端恒等）+ `TestIngestCane_ClockTrustWidthGuard`（256 → 拒载 + 工单 + 不落库）+ `TestIngestCane_ClockTrustBoundary255`（255 放行原样落库）+ `TestToModel_ClockTrustWidthGuard`（255 放行 / 256 拒载）；双 RV 精确转红验证。
 
 ---
 
@@ -128,3 +131,4 @@ magic(2, "TC") | biz_type(1) | pay_type(1) | result(1) | rsv(1)
 - §3/§5 的映射与落地设计为**草案**，受制于 §6 待拍板项，尤其 `biz_flow_id` 来源未定前不实现路线 A 摄入分支。
 - cane 侧结论依据 `cane-sdk` 当前 HEAD（`lightapp_witness.c` / `lightapp.h`）；cane 若升版（路线 B），本设计须重核。
 - 本文件不修改 specs/ 与 cane-sdk/；路线 B 任何改动须用户许可后由对应仓执行。
+- **clock_trust wire 宽度（T10-A3）已于 2026-10-23 在 bizflow 仓内闭环修复**（wire uint32 + 封套投影双守卫，见 §5-7）：cane 侧 4B 未动（路线 B 若落地，cane 升 1B 后本仓 uint32 wire 仍照收，guard 自然放行）；两域双轨本身仍在，终态归一仍待路线 B 用户许可。

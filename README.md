@@ -40,7 +40,7 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
 
 ## 已知差距（对照 AICU 见证链架构）
 
-1. **cane 设备记录摄入协议（已对齐·路线 A）**：cane 设备侧哈希输入域（`lightapp_witness.c`：无 version/ts_utc/归因段、trust 4B、genesis 固定标签、payload 16B 定长）与 bizflow 云端重算域（`internal/ledger`：含 version/ts_utc/归因段、trust 1B、genesis=设备 ID、payload 业务字段）不一致 → 原状 cane 真机记录摄入必判断链。T7 已按**路线 A**实现：云端复现 cane 输入域（`ComputeCaneRecordHash`/`CaneGenesisHash`），ingest 验自洽改用 cane 域、锚点播种 cane genesis，落库时按 `cane_txn_t` 映射业务字段（`biz_flow_id=设备ID-seq`）；新增单测 6 例全绿。**不私改 cane/specs**；路线 B（cane 升 specs 完整封套）留作终态归一，待用户许可。详见 [T7 设计](docs/T7-cane-bizflow摄入协议对齐.md)；
+1. **cane 设备记录摄入协议（已对齐·路线 A）**：cane 设备侧哈希输入域（`lightapp_witness.c`：无 version/ts_utc/归因段、trust 4B、genesis 固定标签、payload 16B 定长）与 bizflow 云端重算域（`internal/ledger`：含 version/ts_utc/归因段、trust 1B、genesis=设备 ID、payload 业务字段）不一致 → 原状 cane 真机记录摄入必判断链。T7 已按**路线 A**实现：云端复现 cane 输入域（`ComputeCaneRecordHash`/`CaneGenesisHash`），ingest 验自洽改用 cane 域、锚点播种 cane genesis，落库时按 `cane_txn_t` 映射业务字段（`biz_flow_id=设备ID-seq`）；新增单测 6 例全绿。**T10-A3 修复（2026-10-23）**：ingest wire 字段 `clock_trust` 升宽 `uint32`（取两域之宽），cane 域重算直接消费 4B 值，封套 1B 投影前显式守卫（>255 拒载 + 留痕，不静默截断）。**不私改 cane/specs**；路线 B（cane 升 specs 完整封套）留作终态归一，待用户许可。详见 [T7 设计](docs/T7-cane-bizflow摄入协议对齐.md)；
 2. **签名当前为对称 HMAC（传输层）+ 验签层为 SHA-256 模拟**：服务端持同一密钥可伪造设备报文——防传输篡改，不抗双方抵赖。设备侧协议已预留 SM2 国密非对称签名，合规后启用；云端 `cane_verify` 公钥表已建，验签实现待替换为真 SM2；
 3. **config_hash 已落地（T13，2026-10-22）**：`internal/config/fingerprint.go` 对生效配置算指纹（显式脱敏视图 → 规范化序列化 → SHA-256 截 8B → 16 hex），密钥四类不入指纹；`/health` 暴露 `attribution` 段。边界：服务端**不改写**设备记录归因段（见 [T13](docs/T13-config_hash实际取值.md) §4）；cane 源记录归因段仍留空（诚实事实，非填充）；
 4. **无年检/认证对齐**：无可检定量设计；对账举证口天然是年检口的业务版；

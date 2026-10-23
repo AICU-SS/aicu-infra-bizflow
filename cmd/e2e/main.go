@@ -329,7 +329,7 @@ type ingestRec struct {
 	Seq          uint32 `json:"seq"`
 	TsUptimeMs   uint64 `json:"ts_uptime_ms"`
 	TsUtc        int64  `json:"ts_utc"`
-	ClockTrust   uint8  `json:"clock_trust"`
+	ClockTrust   uint32 `json:"clock_trust"` // wire 宽域：cane 设备侧 4B（T10-A3）
 	Len          uint32 `json:"len"`
 	PrevHash     string `json:"prev_hash"`
 	Hash         string `json:"hash"`
@@ -429,7 +429,7 @@ func bizflowRec(prevHash string, seq uint32, configHash string, bizFlowID string
 		Origin:       "bizflow",
 	}
 	r.Hash = ledger.ComputeRecordHash(
-		r.PrevHash, r.Version, r.Seq, r.TsUptimeMs, r.TsUtc, r.ClockTrust, r.Len,
+		r.PrevHash, r.Version, r.Seq, r.TsUptimeMs, r.TsUtc, uint8(r.ClockTrust), r.Len,
 		r.ImplID, r.ImplBuildTag, r.ConfigHash, r.BizFlowID, r.ClientReqID,
 		r.AmountFen, r.PayType, r.FlowState, r.TxnResult,
 	)
@@ -512,7 +512,7 @@ func ledgerVerify() {
 		PayloadHex: hex.EncodeToString(canePayload),
 	}
 	caneRec.Hash = ledger.ComputeCaneRecordHash(caneRec.PrevHash, caneRec.Seq,
-		caneRec.TsUptimeMs, uint32(caneRec.ClockTrust), canePayload)
+		caneRec.TsUptimeMs, caneRec.ClockTrust, canePayload)
 	acc, brk = ingestBatch([]ingestRec{caneRec})
 	if acc == 1 && brk == 0 {
 		ok("cane 源记录摄入成功（cane 域哈希自洽 + 字段映射）")

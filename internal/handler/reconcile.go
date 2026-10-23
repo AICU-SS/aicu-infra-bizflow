@@ -142,7 +142,15 @@ func (h *ReconcileHandler) Ingest(c *gin.Context) {
 		if req.Records[i].Origin == "cane" {
 			err = h.ingest.IngestCane(c.Request.Context(), req.Records[i], req.DeviceID)
 		} else {
-			err = h.ingest.Ingest(c.Request.Context(), req.Records[i].ToModel(req.DeviceID))
+			mapped, merr := req.Records[i].ToModel(req.DeviceID)
+			if merr != nil {
+				// malformed（如 clock_trust 超 bizflow 封套 1B 宽）：记 broken
+				// 继续批量——不放行、不静默截断；bizflow 路径无工单机制，
+				// broken 计数即对底座的留痕（cane 路径的同类拒载走工单）。
+				broken++
+				continue
+			}
+			err = h.ingest.Ingest(c.Request.Context(), mapped)
 		}
 		if err != nil {
 			if errors.Is(err, service.ErrLedgerBroken) {

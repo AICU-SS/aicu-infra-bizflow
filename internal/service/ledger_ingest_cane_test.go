@@ -24,8 +24,9 @@ func mkCanePayload(t *testing.T, bizType, payType, result uint8, amountFen, reqI
 	return p
 }
 
-func mkCaneIngest(seq uint32, prevHash string, tsUptimeMs uint64, trust uint8, payload []byte) IngestRecord {
-	h := ledger.ComputeCaneRecordHash(prevHash, seq, tsUptimeMs, uint32(trust), payload)
+// mkCaneIngest trust 为设备声明原值（cane 域 4B，T10-A3 修复后 wire 不再窄化）
+func mkCaneIngest(seq uint32, prevHash string, tsUptimeMs uint64, trust uint32, payload []byte) IngestRecord {
+	h := ledger.ComputeCaneRecordHash(prevHash, seq, tsUptimeMs, trust, payload)
 	return IngestRecord{
 		Origin:     "cane",
 		Seq:        seq,
@@ -158,5 +159,58 @@ func TestIngestCane_MagicGuard(t *testing.T) {
 	r := mkCaneIngest(1, ledger.CaneGenesisHash(), 1000, 1, bad)
 	if err := svc.IngestCane(context.Background(), r, "DEV_CANE"); err == nil {
 		t.Fatal("want ErrLedgerBroken for bad magic")
+	}
+}
+
+// TestIngestCane_ClockTrustDomainEndToEnd T10-A3：cane 信任域 {0,1}（FRESH/STALE）
+// 原样 4B 过 wire 与重算，落库封套投影为 1B 恒等——设备声明值与链上值一致。
+func TestIngestCane_ClockTrustDomainEndToEnd(t *testing.T) {
+	for _, trust := range []uint32{0, 1} {
+		s := newMockLedgerStore()
+		svc := &LedgerIngestService{store: s}
+		r := mkCaneIngest(1, ledger.CaneGenesisHash(), 1000, trust,
+			mkCanePayload(t, 1, 1, 0, 100, 7))
+		if err := svc.IngestCane(context.Background(), r, "DEV_CANE"); err != nil {
+			t.Fatalf("trust=%d: ingest: %v", trust, err)
+		}
+		recs, _ := s.RangeByDevice(context.Background(), "DEV_CANE", 1, 1)
+		if len(recs) != 1 || recs[0].ClockTrust != uint8(trust) {
+			t.Fatalf("trust=%d: want stored clock_trust %d", trust, trust)
+		}
+	}
+}
+
+// TestIngestCane_ClockTrustWidthGuard T10-A3：cane 域 4B 超宽值（>255）——
+// cane 域哈希自洽仍通过（4B 重算），但 bizflow 封套列 1B 投影前守卫拒载：
+// 断链 + 工单留痕 + 不落库。锁「绝不静默截断」。
+func TestIngestCane_ClockTrustWidthGuard(t *testing.T) {
+	s := newMockLedgerStore()
+	svc := &LedgerIngestService{store: s}
+	// 256：哈希按 4B 256 计算（自洽过），投影必须拒
+	r := mkCaneIngest(1, ledger.CaneGenesisHash(), 1000, 256,
+		mkCanePayload(t, 1, 1, 0, 100, 7))
+	if err := svc.IngestCane(context.Background(), r, "DEV_CANE"); err == nil {
+		t.Fatal("want ErrLedgerBroken for clock_trust 256 (> envelope 1B)")
+	}
+	if len(s.orders) != 1 {
+		t.Fatalf("want 1 work order (留痕), got %d", len(s.orders))
+	}
+	if recs, _ := s.RangeByDevice(context.Background(), "DEV_CANE", 1, 1); len(recs) != 0 {
+		t.Fatal("超宽值不得落库")
+	}
+}
+
+// TestIngestCane_ClockTrustBoundary255 边界：255 恰好放行（1B 封套最大值）
+func TestIngestCane_ClockTrustBoundary255(t *testing.T) {
+	s := newMockLedgerStore()
+	svc := &LedgerIngestService{store: s}
+	r := mkCaneIngest(1, ledger.CaneGenesisHash(), 1000, 255,
+		mkCanePayload(t, 1, 1, 0, 100, 7))
+	if err := svc.IngestCane(context.Background(), r, "DEV_CANE"); err != nil {
+		t.Fatalf("trust=255 应放行: %v", err)
+	}
+	recs, _ := s.RangeByDevice(context.Background(), "DEV_CANE", 1, 1)
+	if len(recs) != 1 || recs[0].ClockTrust != 255 {
+		t.Fatal("trust=255 应原样落库")
 	}
 }

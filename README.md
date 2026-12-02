@@ -17,7 +17,7 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
         └── bizflow-server … 云端端：本仓（验证中间产物 / 低级参考）
 ```
 
-- **本仓与主仓的关系**：主仓定标准与架构；本仓是支付域的**云端侧参考实现**，不定义标准。主仓对两仓的关联性审评见 [AICU-SS 组织扩张审评](https://gitee.com/chider/AICU-SS/blob/master/doc/AICU-SS-%E7%BB%84%E7%BB%87%E6%89%A9%E5%BC%A0%E5%AE%A1%E8%AF%84-bizflow%E4%B8%8Ecane%E4%B8%A4%E4%BB%93-2026-10-18.md)。
+- **本仓与主仓的关系**：主仓定标准与架构；本仓是支付域的**云端侧参考实现**，不定义标准。主仓对两仓的关联性审评见 [AICU-SS 组织扩张审评](https://gitee.com/chider/AICU-SS/blob/master/doc/B31-%E7%BB%84%E7%BB%87%E6%89%A9%E5%BC%A0%E5%AE%A1%E8%AF%84-bizflow%E4%B8%8Ecane%E4%B8%A4%E4%BB%93.md)。
 - **域中立**：AICU-SS 标准不绑定任何应用域；本仓承载的收银业务逻辑属于支付域，不属于宪法。
 
 ## 它解决什么问题
@@ -30,26 +30,26 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
 |---|---|
 | 工程骨架 + 收银引擎 + 状态机 + 租户/权限/钩子抽象层 | ✅ 已有（Go + Gin + GORM + MQTT + PostgreSQL + Redis + JWT + RBAC） |
 | biz_flow_id 双层幂等 + MQTT HMAC 验签 + nonce 防重放 + ts 时间窗 | ✅ 已有 |
-| 与 cane-sdk 端到端联调 | 🟡 主链路自报已跑通（见 `docs/本地验证记录.md`，**未经 AICU-SS 侧复核**）；**见证链段摄入协议已对齐（路线 A 已实现）**——cane 真机记录现可按 cane 域哈希自洽校验 + cane genesis 锚点摄入并映射业务字段（[T7](docs/T7-cane-bizflow摄入协议对齐.md)）；**运行时全链路联调已完成（T12，真 PG/Redis/MQTT 20/20，见 [T12](docs/T12-端到端联调记录.md)）**；真机 ESP32 仍未参与（cane 源由 e2e 按设备侧语义复刻上送） |
+| 与 cane-sdk 端到端联调 | 🟡 主链路自报已跑通（见归档的 [本地验证记录](docs/archive/takeover-T4-T13-2026-10-19-23/本地验证记录.md)，**未经 AICU-SS 侧复核**）；**见证链段摄入协议已对齐（路线 A 已实现）**——cane 真机记录现可按 cane 域哈希自洽校验 + cane genesis 锚点摄入并映射业务字段（[T7](docs/archive/takeover-T4-T13-2026-10-19-23/T7-cane-bizflow摄入协议对齐.md)）；**运行时全链路联调已完成（T12，真 PG/Redis/MQTT 20/20，见 [T12](docs/archive/takeover-T4-T13-2026-10-19-23/T12-端到端联调记录.md)）**；真机 ESP32 仍未参与（cane 源由 e2e 按设备侧语义复刻上送） |
 | Go 编译验证 | ✅ 云端已验证（2026-10-19）+ ✅ 本地已可验证（2026-10-21 纠正：本地 `go1.26.7` 就绪）；`go build` / `go vet` / `go test ./...` 全绿 |
-| 端到端联调（T12） | ✅ 本地 Docker 三件套（PG16/Redis7/EMQX5.7）healthy；`cmd/e2e` 8 步 20 断言**全新库首跑 20/20**；联调修复 2 个真 bug（断链工单随事务回滚丢失 / 良性重投落异常工单），见 [T12](docs/T12-端到端联调记录.md) |
-| 见证链对齐（链式哈希 / 锚点 / 非对称签名 / 对账举证口） | 🟢 T4 草案+编码落地（对账举证端点 + 公钥验签层 + 链路摄入）+ T6 记录封套对齐 specs v0.9 + **T7 路线 A 已实现（cane 真机记录可摄入）** + **T13 config_hash 已落地**（`Config.Fingerprint()` 截 8B 指纹 + `/health` 暴露归因段，见 [T13](docs/T13-config_hash实际取值.md)） |
-| 红线审查 / 测试补强 | 🟢 T10 代码审查已出（红线九条逐条自检，见 [T10](docs/T10-代码审查记录.md)）；🟢 T11 测试补强新增 35 例（middleware/mqtt/id/router 此前零测试，见 [T11](docs/T11-测试补强矩阵与执行.md)）；🟢 **T14 已修复 T10 唯一阻断项 B1**（`StatHook` 幂等缺失：done 态重跑重复累加金额）——改留痕判据 + 单事务 + 抽窄接口，新增 9 例单测含**反向验证**（拆守卫后复现 3×/2× 金额错误）；🟢 **T12 运行时联调再修复 2 个真 bug**（断链异常工单随事务回滚丢失 / 良性 MQTT 重投落异常工单），真 PG 事务行为已验证；残余限制与待拍板项见 T10 |
+| 端到端联调（T12） | ✅ 本地 Docker 三件套（PG16/Redis7/EMQX5.7）healthy；`cmd/e2e` 8 步 20 断言**全新库首跑 20/20**；联调修复 2 个真 bug（断链工单随事务回滚丢失 / 良性重投落异常工单），见 [T12](docs/archive/takeover-T4-T13-2026-10-19-23/T12-端到端联调记录.md) |
+| 见证链对齐（链式哈希 / 锚点 / 非对称签名 / 对账举证口） | 🟢 T4 草案+编码落地（对账举证端点 + 公钥验签层 + 链路摄入）+ T6 记录封套对齐 specs v0.9 + **T7 路线 A 已实现（cane 真机记录可摄入）** + **T13 config_hash 已落地**（`Config.Fingerprint()` 截 8B 指纹 + `/health` 暴露归因段，见 [T13](docs/archive/takeover-T4-T13-2026-10-19-23/T13-config_hash实际取值.md)） |
+| 红线审查 / 测试补强 | 🟢 T10 代码审查已出（红线九条逐条自检，见 [T10](docs/archive/takeover-T4-T13-2026-10-19-23/T10-代码审查记录.md)）；🟢 T11 测试补强新增 35 例（middleware/mqtt/id/router 此前零测试，见 [T11](docs/archive/takeover-T4-T13-2026-10-19-23/T11-测试补强矩阵与执行.md)）；🟢 **T14 已修复 T10 唯一阻断项 B1**（`StatHook` 幂等缺失：done 态重跑重复累加金额）——改留痕判据 + 单事务 + 抽窄接口，新增 9 例单测含**反向验证**（拆守卫后复现 3×/2× 金额错误）；🟢 **T12 运行时联调再修复 2 个真 bug**（断链异常工单随事务回滚丢失 / 良性 MQTT 重投落异常工单），真 PG 事务行为已验证；残余限制与待拍板项见 T10 |
 
-> **接管说明（2026-10-21）**：本仓开发由小玄子（WorkBuddy）接手（用户指派）。当前开发计划与进度核查结论见 [`docs/BizFlow-接管后开发计划-2026-10-21.md`](docs/BizFlow-接管后开发计划-2026-10-21.md)，任务状态唯一来源为 [TASKS.md](TASKS.md)。
+> **接管说明（2026-10-21）**：本仓开发由小玄子（WorkBuddy）接手（用户指派）。接管后 T4–T13 设计/编码/测试/联调文档**已归档**至 [`docs/archive/takeover-T4-T13-2026-10-19-23/`](docs/archive/takeover-T4-T13-2026-10-19-23/)，其中 [接管后开发计划](docs/archive/takeover-T4-T13-2026-10-19-23/BizFlow-接管后开发计划-2026-10-21.md) 为进度核查依据，当前任务状态唯一来源为 [TASKS.md](TASKS.md)。
 
 ## 已知差距（对照 AICU 见证链架构）
 
-1. **cane 设备记录摄入协议（已对齐·路线 A）**：cane 设备侧哈希输入域（`lightapp_witness.c`：无 version/ts_utc/归因段、trust 4B、genesis 固定标签、payload 16B 定长）与 bizflow 云端重算域（`internal/ledger`：含 version/ts_utc/归因段、trust 1B、genesis=设备 ID、payload 业务字段）不一致 → 原状 cane 真机记录摄入必判断链。T7 已按**路线 A**实现：云端复现 cane 输入域（`ComputeCaneRecordHash`/`CaneGenesisHash`），ingest 验自洽改用 cane 域、锚点播种 cane genesis，落库时按 `cane_txn_t` 映射业务字段（`biz_flow_id=设备ID-seq`）；新增单测 6 例全绿。**T10-A3 修复（2026-10-23）**：ingest wire 字段 `clock_trust` 升宽 `uint32`（取两域之宽），cane 域重算直接消费 4B 值，封套 1B 投影前显式守卫（>255 拒载 + 留痕，不静默截断）。**不私改 cane/specs**；路线 B（cane 升 specs 完整封套）留作终态归一，待用户许可。详见 [T7 设计](docs/T7-cane-bizflow摄入协议对齐.md)；
+1. **cane 设备记录摄入协议（已对齐·路线 A）**：cane 设备侧哈希输入域（`lightapp_witness.c`：无 version/ts_utc/归因段、trust 4B、genesis 固定标签、payload 16B 定长）与 bizflow 云端重算域（`internal/ledger`：含 version/ts_utc/归因段、trust 1B、genesis=设备 ID、payload 业务字段）不一致 → 原状 cane 真机记录摄入必判断链。T7 已按**路线 A**实现：云端复现 cane 输入域（`ComputeCaneRecordHash`/`CaneGenesisHash`），ingest 验自洽改用 cane 域、锚点播种 cane genesis，落库时按 `cane_txn_t` 映射业务字段（`biz_flow_id=设备ID-seq`）；新增单测 6 例全绿。**T10-A3 修复（2026-10-23）**：ingest wire 字段 `clock_trust` 升宽 `uint32`（取两域之宽），cane 域重算直接消费 4B 值，封套 1B 投影前显式守卫（>255 拒载 + 留痕，不静默截断）。**不私改 cane/specs**；路线 B（cane 升 specs 完整封套）留作终态归一，待用户许可。详见 [T7 设计](docs/archive/takeover-T4-T13-2026-10-19-23/T7-cane-bizflow摄入协议对齐.md)；
 2. **签名当前为对称 HMAC（传输层）+ 验签层为 SHA-256 模拟**：服务端持同一密钥可伪造设备报文——防传输篡改，不抗双方抵赖。设备侧协议已预留 SM2 国密非对称签名，合规后启用；云端 `cane_verify` 公钥表已建，验签实现待替换为真 SM2；
-3. **config_hash 已落地（T13，2026-10-22）**：`internal/config/fingerprint.go` 对生效配置算指纹（显式脱敏视图 → 规范化序列化 → SHA-256 截 8B → 16 hex），密钥四类不入指纹；`/health` 暴露 `attribution` 段。边界：服务端**不改写**设备记录归因段（见 [T13](docs/T13-config_hash实际取值.md) §4）；cane 源记录归因段仍留空（诚实事实，非填充）；
+3. **config_hash 已落地（T13，2026-10-22）**：`internal/config/fingerprint.go` 对生效配置算指纹（显式脱敏视图 → 规范化序列化 → SHA-256 截 8B → 16 hex），密钥四类不入指纹；`/health` 暴露 `attribution` 段。边界：服务端**不改写**设备记录归因段（见 [T13](docs/archive/takeover-T4-T13-2026-10-19-23/T13-config_hash实际取值.md) §4）；cane 源记录归因段仍留空（诚实事实，非填充）；
 4. **无年检/认证对齐**：无可检定量设计；对账举证口天然是年检口的业务版；
 5. 文档引用外部路径 `e:/code/bscode/`：已于 T5 修复——6 处 `file:///e:/code/bscode/...` 交叉引用改为仓内相对路径（`./XXX.md` / `./internal/...`），追溯断链已消除。
 
 ## 路线
 
 - **第一阶段（文档归位）**：✅ 本 README + LICENSE + TASKS.md。
-- **第二阶段（轻量见证）**：✅ 草案 + 编码落地（2026-10-19）——对账举证端点 + 公钥验签层 + 链路摄入 + specs v0.9 记录封套；✅ **cane↔bizflow 摄入协议断裂点已按路线 A 对齐（T7，2026-10-21）**——cane 真机记录现可摄入并映射业务字段（[T7 设计](docs/T7-cane-bizflow摄入协议对齐.md)）；✅ **运行时端到端联调完成（T12，2026-10-22）**——真 PG/Redis/MQTT 20/20，修复 2 个真 bug（[T12](docs/T12-端到端联调记录.md)）；✅ **config_hash 实际取值落地（T13，2026-10-22）**（[T13](docs/T13-config_hash实际取值.md)）。设备侧签名升级由 cane-sdk 负责（见其 `docs/08-见证链适配与路线.md`）。**范围仅限"参考"所需最小集。**
+- **第二阶段（轻量见证）**：✅ 草案 + 编码落地（2026-10-19）——对账举证端点 + 公钥验签层 + 链路摄入 + specs v0.9 记录封套；✅ **cane↔bizflow 摄入协议断裂点已按路线 A 对齐（T7，2026-10-21）**——cane 真机记录现可摄入并映射业务字段（[T7 设计](docs/archive/takeover-T4-T13-2026-10-19-23/T7-cane-bizflow摄入协议对齐.md)）；✅ **运行时端到端联调完成（T12，2026-10-22）**——真 PG/Redis/MQTT 20/20，修复 2 个真 bug（[T12](docs/archive/takeover-T4-T13-2026-10-19-23/T12-端到端联调记录.md)）；✅ **config_hash 实际取值落地（T13，2026-10-22）**（[T13](docs/archive/takeover-T4-T13-2026-10-19-23/T13-config_hash实际取值.md)）。设备侧签名升级由 cane-sdk 负责（见其 `docs/08-见证链适配与路线.md`）。**范围仅限"参考"所需最小集。**
 - **不做**：保险分流深化、商户收购扩展、集群灾备完善——商超自行适配时按自己的系统做，本项目不陪跑。
 
 ## 任务交互
@@ -58,4 +58,4 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
 
 ## 开发协作背景（保留原记录）
 
-本仓由三人分工建成：产品负责人（甲方）/ 豆包（架构师）/ Trae（主力开发）。九份定稿文档（总方案、需求对齐基线、DDL/RBAC/协议/抽象层草案等）保留在仓内，是理解现有实现的依据。
+本仓由三人分工建成：产品负责人（甲方）/ 豆包（架构师）/ Trae（主力开发）。九份阶段一定稿文档（总方案、需求对齐基线、DDL/RBAC/协议/抽象层草案等）已归档至 [`docs/archive/phase1-豆包/`](docs/archive/phase1-豆包/)，是理解现有实现的依据（2026-12-02 归档）。

@@ -136,5 +136,5 @@ func ComputeCaneRecordHash(prevHash string, seq uint32, tsUptimeMs uint64,
 }
 
 // CaneTxnSize 是 cane_txn_t 定长 payload 字节数（对齐 cane-sdk CANE_TXN_SIZE=16）。
-// 见 docs/T7-cane-bizflow摄入协议对齐.md §3（cane_txn_t 16B 布局）。
+// 见 docs/archive/takeover-T4-T13-2026-10-19-23/T7-cane-bizflow摄入协议对齐.md §3（cane_txn_t 16B 布局）。
 const CaneTxnSize = 16

@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<link rel="icon" href="data:," />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>星港拾荒者 · 接入示例（第三方小游戏）</title>
+<style>
+  :root {
+    --bg: #10151a; --panel: #182028; --inset: #0d1216; --line: #26313b;
+    --text: #d5dde5; --dim: #8593a1; --faint: #5c6b79;
+    --accent: #4a9ad4; --ok: #35a06f; --warn: #c98a3f; --bad: #c94f4f;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif; font-size: 13px; line-height: 1.5;
+  }
+  button { font: inherit; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 16px; }
+
+  /* 顶部游戏条 */
+  .gamebar {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    background: linear-gradient(180deg, #1b242d, #141b22);
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px;
+  }
+  .gamebar .gtitle { font-size: 15px; font-weight: 600; letter-spacing: 0.5px; }
+  .gamebar .gsub { font-size: 11px; color: var(--faint); }
+  .hud { margin-left: auto; display: flex; gap: 10px; flex-wrap: wrap; }
+  .hud .cell {
+    background: var(--inset); border: 1px solid var(--line); border-radius: 6px;
+    padding: 5px 10px; font-size: 12px;
+  }
+  .hud .cell b { font-family: var(--mono); color: var(--accent); font-weight: 600; }
+
+  .cols { display: grid; grid-template-columns: 1fr 380px; gap: 14px; margin-top: 14px; align-items: start; }
+  @media (max-width: 1000px) { .cols { grid-template-columns: 1fr; } }
+
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin-bottom: 14px; }
+  .panel h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--line); padding-bottom: 7px; }
+  .panel h2 span.hint { font-size: 11px; color: var(--faint); font-weight: normal; }
+
+  /* 广告位 */
+  .adbanner {
+    position: relative; cursor: pointer; user-select: none;
+    background: linear-gradient(100deg, #24313d, #1a232c 60%, #22303a);
+    border: 1px solid var(--accent); border-radius: 8px; padding: 14px 16px;
+    display: flex; align-items: center; gap: 14px;
+  }
+  .adbanner:hover { background: linear-gradient(100deg, #2a3a48, #1e2831 60%, #26343f); }
+  .adbanner .adtag {
+    position: absolute; top: -1px; left: 12px; transform: translateY(-50%);
+    background: var(--bg); border: 1px solid var(--accent); color: var(--accent);
+    font-size: 10px; padding: 1px 6px; border-radius: 3px; letter-spacing: 1px;
+  }
+  .adbanner .adtext { flex: 1; }
+  .adbanner .adtitle { font-size: 14px; font-weight: 600; }
+  .adbanner .addesc { font-size: 11px; color: var(--dim); margin-top: 2px; }
+  .adbanner .adcta { font-size: 12px; color: var(--accent); border: 1px solid var(--accent); border-radius: 4px; padding: 4px 10px; }
+
+  /* 商品 */
+  .shop { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+  .item {
+    background: var(--inset); border: 1px solid var(--line); border-radius: 7px; padding: 10px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .item .name { font-size: 13px; font-weight: 600; }
+  .item .sku { font-family: var(--mono); font-size: 11px; color: var(--faint); }
+  .item .price { font-family: var(--mono); color: var(--accent); font-size: 14px; }
+  .item .row { display: flex; gap: 8px; align-items: center; font-size: 11px; color: var(--dim); }
+  .item .row .mono { font-family: var(--mono); }
+  .item input[type="number"] {
+    width: 62px; background: var(--bg); color: var(--text);
+    border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; font: inherit;
+  }
+  button.act {
+    background: var(--inset); color: var(--text); border: 1px solid var(--line);
+    border-radius: 4px; padding: 5px 10px; cursor: pointer; font-size: 12px;
+  }
+  button.act:hover { border-color: var(--accent); color: #fff; background: #1d3345; }
+  button.act.primary { border-color: var(--accent); background: #1d3345; color: #fff; }
+  button.act:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  .kv { display: flex; flex-direction: column; gap: 5px; }
+  .kv .r { display: flex; gap: 8px; font-size: 12px; }
+  .kv .k { width: 84px; color: var(--dim); flex: none; }
+  .kv .v { font-family: var(--mono); word-break: break-all; }
+
+  .list { display: flex; flex-direction: column; gap: 6px; }
+  .row-item { background: var(--inset); border: 1px solid var(--line); border-radius: 5px; padding: 7px 9px; font-size: 12px; }
+  .row-item .r1 { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  .row-item .r2 { font-size: 11px; color: var(--dim); margin-top: 3px; font-family: var(--mono); }
+  .mono { font-family: var(--mono); }
+  .tag { font-size: 10px; border: 1px solid var(--line); border-radius: 3px; padding: 1px 6px; color: var(--dim); font-family: var(--mono); }
+  .tag.ok { border-color: var(--ok); color: var(--ok); }
+  .tag.bad { border-color: var(--bad); color: var(--bad); }
+  .tag.warn { border-color: var(--warn); color: var(--warn); }
+
+  #log { max-height: 320px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
+  .logline { font-family: var(--mono); font-size: 11px; display: flex; gap: 8px; align-items: flex-start; }
+  .logline .t { color: var(--faint); flex: none; }
+  .logline .p { color: var(--dim); flex: none; }
+  .logline .c { flex: none; }
+  .logline .m { flex: 1; word-break: break-all; }
+
+  .note { font-size: 11px; color: var(--faint); margin-top: 8px; }
+  .warnbox { background: #33291a; border: 1px solid var(--warn); border-radius: 6px; padding: 8px 10px; font-size: 11px; color: #e2c391; }
+  .countbox { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+  .countbox .c { background: var(--inset); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; font-size: 12px; }
+  .countbox .c b { font-family: var(--mono); font-size: 14px; color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="gamebar">
+    <div>
+      <div class="gtitle">星港拾荒者 · 补给站</div>
+      <div class="gsub">这是一个独立页面，只通过 HTTP + HMAC 签名接入 BizFlow 本地交易中心（bizflow-server/mvp），不引用主操作台任何脚本</div>
+    </div>
+    <div class="hud">
+      <div class="cell">玩家 <b id="hudPlayer">p-demo</b></div>
+      <div class="cell">余额 <b id="hudBalance">—</b></div>
+      <div class="cell">背包 <b id="hudItems">0</b> 件</div>
+      <div class="cell">接入设备 <b id="hudDevice">DEV-GAME</b></div>
+    </div>
+  </div>
+
+  <div class="cols">
+    <div>
+      <!-- 游戏内广告位 -->
+      <div class="panel" style="padding-top:16px">
+        <div class="adbanner" id="adBanner" title="点击视为一次 click 事件">
+          <span class="adtag">广告</span>
+          <div class="adtext">
+            <div class="adtitle" id="adTitle">加载广告位…</div>
+            <div class="addesc" id="adDesc">曝光已计一次（impression），点击再计一次（click）</div>
+          </div>
+          <div class="adcta">领取补给</div>
+        </div>
+        <div class="note">曝光在广告位进入视口时上报一次（本页加载即一次）；点击 banner 上报 click。重复上报同一 event_id 服务端判重、不重复计费。</div>
+      </div>
+
+      <!-- 商店 -->
+      <div class="panel">
+        <h2>补给站货架 <span class="hint" id="shopHint">来自 GET /api/v1/catalog</span></h2>
+        <div class="shop" id="shop"></div>
+        <div class="note">下单 → 支付是两次请求：下单同事务扣库存，支付同事务扣余额 + 发道具 + 写账本。任何一步失败都不会留下半笔账。</div>
+      </div>
+
+      <!-- 我的订单 -->
+      <div class="panel">
+        <h2>本局订单 <span class="hint" id="orderHint">仅本页内存</span></h2>
+        <div class="list" id="orders"><div class="note">还没有订单。</div></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <h2>服务端账户（库里的真相）</h2>
+        <div class="kv">
+          <div class="r"><span class="k">账户</span><span class="v" id="accId">—</span></div>
+          <div class="r"><span class="k">余额</span><span class="v" id="accBalance">—</span></div>
+          <div class="r"><span class="k">背包</span><span class="v" id="accItems">—</span></div>
+        </div>
+        <div class="countbox">
+          <button class="act" id="btnReload" type="button">重新拉取账户</button>
+          <button class="act" id="btnReloadPage" type="button">整页重载（验证持久化）</button>
+        </div>
+        <div class="note">整页重载只刷新浏览器；余额/订单/道具都在服务端 SQLite 里，重载后应当一致。</div>
+      </div>
+
+      <div class="panel">
+        <h2>广告计费 <span class="hint" id="adHint2">GET /api/v1/ad/stats</span></h2>
+        <div class="countbox">
+          <div class="c">曝光 <b id="cntImp">0</b></div>
+          <div class="c">点击 <b id="cntClk">0</b></div>
+        </div>
+        <div class="list" id="settlements" style="margin-top:10px"></div>
+        <div class="countbox">
+          <button class="act" id="btnAdRefresh" type="button">刷新统计</button>
+          <button class="act primary" id="btnAdSettle" type="button">结算当前广告位</button>
+        </div>
+        <div class="note">结算口径：CPM = 四舍五入(曝光 ÷ 1000 × 千次单价)；CPC = 点击 × 单次价。同一天同一广告位只留一条结算记录（覆盖式重算）。</div>
+      </div>
+
+      <div class="panel">
+        <h2>接口往返（证据）</h2>
+        <div id="log"></div>
+        <div class="note" id="sigNote">签名式：HMAC-SHA256(secret, METHOD + path + sha256(body) + ts + nonce)</div>
+      </div>
+
+      <div class="warnbox" id="secretWarn"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+/*
+ * 第三方小游戏接入示例（自包含）
+ * ------------------------------------------------------------------
+ * 只需要三样东西就能接入：BASE（服务地址）、DEVICE（设备号）、SECRET（设备密钥）。
+ * 这里把 SECRET 写在前端是为了「本地一页就能跑通」的演示方便；
+ * 真实接入应当由游戏服务端持钥、由服务端代签，浏览器只拿业务结果（见 README「接入与鉴权」）。
+ */
+(function () {
+  'use strict';
+
+  var BASE = location.origin;          // 与操作台同源；换机器时改成 http://<host>:<port>
+  var DEVICE = 'DEV-GAME';             // seed 里的「小游戏接入端」，租户 T1
+  var SECRET = 'sk-game-5e1c8b73a0';   // 仅演示用
+  var ACCOUNT = 'acc-player-1';        // 玩家钱包账户
+
+  var $ = function (id) { return document.getElementById(id); };
+  var st = { products: [], orders: [], slots: [], day: '', counts: { impression: 0, click: 0 }, lastEvent: null };
+
+  /* ---------------- 签名与请求 ---------------- */
+  function hex(buf) {
+    var u8 = new Uint8Array(buf), s = '';
+    for (var i = 0; i < u8.length; i++) s += u8[i].toString(16).padStart(2, '0');
+    return s;
+  }
+  async function sha256Hex(str) {
+    return hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(str || ''))));
+  }
+  var keyCache = null, keySecret = '';
+  async function hmacHex(secret, str) {
+    if (keySecret !== secret) {
+      keyCache = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret),
+        { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      keySecret = secret;
+    }
+    return hex(await crypto.subtle.sign('HMAC', keyCache, new TextEncoder().encode(String(str))));
+  }
+  function rndHex(n) {
+    var b = new Uint8Array(n); crypto.getRandomValues(b); return hex(b);
+  }
+  function logLine(method, path, r) {
+    var box = $('log');
+    var el = document.createElement('div');
+    el.className = 'logline';
+    el.innerHTML = '<span class="t">' + new Date().toLocaleTimeString('zh-CN', { hour12: false }) + '</span>' +
+      '<span class="p">' + method + ' ' + path + '</span>' +
+      '<span class="c" style="color:' + (r.ok ? 'var(--ok)' : 'var(--bad)') + '">' + r.status + ' ' + r.code + '</span>' +
+      '<span class="m">' + (r.msg || '') + '</span>';
+    box.insertBefore(el, box.firstChild);
+    while (box.children.length > 200) box.removeChild(box.lastChild);
+  }
+  async function api(method, path, body) {
+    var raw = method === 'POST' ? JSON.stringify(body || {}) : '';
+    var ts = Math.floor(Date.now() / 1000);
+    var nonce = rndHex(8);
+    var canonical = method + '\n' + path + '\n' + (await sha256Hex(raw)) + '\n' + ts + '\n' + nonce;
+    var sign = await hmacHex(SECRET, canonical);
+    var res = await fetch(BASE + path, {
+      method: method,
+      headers: {
+        'content-type': 'application/json',
+        'x-device': DEVICE, 'x-ts': String(ts), 'x-nonce': nonce, 'x-sign': sign
+      },
+      body: method === 'POST' ? raw : undefined,
+      cache: 'no-store'
+    });
+    var json = null;
+    try { json = await res.json(); } catch (e) { json = null; }
+    var out = { status: res.status, ok: !!(json && json.ok), code: (json && json.code) || (json ? (json.ok ? 'OK' : 'ERR') : 'BAD_RESPONSE'), msg: (json && json.msg) || '', data: json && json.data, req: json && json.req };
+    logLine(method, path, out);
+    return out;
+  }
+
+  /* ---------------- 商店 ---------------- */
+  function fen(n) { return (Number(n || 0) / 100).toFixed(2) + ' 元'; }
+
+  async function loadCatalog() {
+    var r = await api('GET', '/api/v1/catalog');
+    if (!r.ok) { $('shop').innerHTML = '<div class="note">加载失败：' + r.code + '</div>'; return; }
+    st.products = r.data.products || [];
+    $('shopHint').textContent = '来自 GET /api/v1/catalog · ' + st.products.length + ' 个商品';
+    $('shop').innerHTML = st.products.map(function (p) {
+      var out = p.stock <= 0;
+      return '<div class="item">' +
+        '<div class="name">' + p.name + '</div>' +
+        '<div class="sku">' + p.product_id + '</div>' +
+        '<div class="price">' + fen(p.price_fen) + '</div>' +
+        '<div class="row"><span>库存 <span class="mono">' + p.stock + '</span></span><span>单位 <span class="mono">' + p.qty_unit + '</span></span></div>' +
+        '<div class="row">' +
+        '<input type="number" min="1" step="1" value="1" data-qty="' + p.product_id + '" />' +
+        '<button class="act primary" type="button" data-buy="' + p.product_id + '"' + (out ? ' disabled' : '') + '>购买</button>' +
+        (out ? '<span class="tag bad">售罄</span>' : '') +
+        '</div></div>';
+    }).join('');
+  }
+
+  async function loadAccount() {
+    var r = await api('GET', '/api/v1/account/' + ACCOUNT);
+    if (!r.ok) { $('accId').textContent = r.code; return; }
+    var acc = r.data.account, items = r.data.items || [];
+    $('hudBalance').textContent = fen(acc.balance_fen);
+    $('hudItems').textContent = items.reduce(function (s, x) { return s + x.qty; }, 0);
+    $('accId').textContent = acc.account_id + ' · ' + acc.tenant_id;
+    $('accBalance').textContent = acc.balance_fen + ' 分（' + fen(acc.balance_fen) + '）';
+    $('accItems').textContent = items.length ? items.map(function (x) { return x.product_id + '×' + x.qty; }).join('，') : '（空）';
+  }
+
+  function renderOrders() {
+    var box = $('orders');
+    if (!st.orders.length) { box.innerHTML = '<div class="note">还没有订单。</div>'; return; }
+    $('orderHint').textContent = '共 ' + st.orders.length + ' 笔 · 仅本页内存';
+    box.innerHTML = st.orders.slice().reverse().map(function (o) {
+      var names = { 1: '待支付', 2: '已支付', 3: '已完成', 9: '异常' };
+      var tagCls = o.biz_step === 3 ? 'ok' : (o.biz_step === 9 ? 'bad' : 'warn');
+      return '<div class="row-item"><div class="r1">' +
+        '<span class="mono">' + o.biz_flow_id + '</span>' +
+        '<span class="tag ' + tagCls + '">' + (names[o.biz_step] || o.biz_step) + '</span>' +
+        '<span>' + (o.product_id || '-') + ' × ' + o.qty + '</span>' +
+        '<span class="mono">' + fen(o.amount_fen) + '</span>' +
+        '</div><div class="r2">last_code=' + (o.last_code || '-') + ' ledger_seq=' + (o.ledger_seq || '-') + '</div></div>';
+    }).join('');
+  }
+
+  async function buy(productId) {
+    var input = document.querySelector('[data-qty="' + productId + '"]');
+    var qty = Math.max(1, Number(input && input.value) || 1);
+    var body = {
+      client_req_id: 'GAME-' + Date.now().toString(36) + '-' + rndHex(2),
+      account_id: ACCOUNT,
+      product_id: productId,
+      qty: qty,
+      pay_type: 'game_coin',
+      operator: 'game-client'
+    };
+    var r1 = await api('POST', '/api/v1/orders', body);
+    if (!r1.ok) { await loadCatalog(); return; }
+    var o = r1.data.order;
+    st.orders.push(o); renderOrders();
+
+    var r2 = await api('POST', '/api/v1/orders/' + o.biz_flow_id + '/pay', {});
+    if (r2.ok) {
+      o = r2.data.order;
+      o.ledger_seq = r2.data.ledger ? r2.data.ledger.seq : '';
+      var i = st.orders.findIndex(function (x) { return x.biz_flow_id === o.biz_flow_id; });
+      if (i >= 0) st.orders[i] = o;
+      renderOrders();
+    } else {
+      // 支付失败（例如余额不足）：把订单回读一次，避免界面显示过期状态
+      var r3 = await api('GET', '/api/v1/orders/' + o.biz_flow_id);
+      if (r3.ok) { var j = st.orders.findIndex(function (x) { return x.biz_flow_id === o.biz_flow_id; }); if (j >= 0) st.orders[j] = r3.data.order; renderOrders(); }
+    }
+    await Promise.all([loadAccount(), loadCatalog()]);
+  }
+
+  /* ---------------- 广告 ---------------- */
+  async function loadSlots() {
+    var r = await api('GET', '/api/v1/ad/slots');
+    if (!r.ok) return;
+    st.slots = (r.data.slots || []).filter(function (s) { return s.campaign_id; });
+    var s = st.slots[0];
+    if (s) {
+      $('adTitle').textContent = s.campaign_name || s.name;
+      $('adDesc').textContent = (s.pricing === 'CPM' ? ('千次曝光 ' + s.unit_price_fen + ' 分')
+        : ('单次点击 ' + s.unit_price_fen + ' 分')) + ' · 广告位 ' + s.slot_id + ' · 活动 ' + s.campaign_id;
+    } else {
+      $('adTitle').textContent = '当前无在投广告';
+      $('adDesc').textContent = '可以在操作台的广告位页签里查看投放配置';
+    }
+  }
+
+  async function report(kind) {
+    var s = st.slots[0];
+    if (!s) return null;
+    var ts = Date.now().toString(36);
+    var ev = {
+      event_id: 'GAME-EV-' + kind + '-' + ts,
+      client_req_id: 'GAME-EVREQ-' + kind + '-' + ts,
+      campaign_id: s.campaign_id,
+      kind: kind,
+      player_id: 'p-demo'
+    };
+    st.lastEvent = ev;
+    var r = await api('POST', '/api/v1/ad/events', ev);
+    await loadStats();
+    return r;
+  }
+
+  async function loadStats() {
+    var r = await api('GET', '/api/v1/ad/stats');
+    if (!r.ok) return;
+    st.day = r.data.day;
+    st.counts = r.data.counts;
+    $('cntImp').textContent = r.data.counts.impression;
+    $('cntClk').textContent = r.data.counts.click;
+    $('adHint2').textContent = 'GET /api/v1/ad/stats · 当日 ' + r.data.day;
+    var box = $('settlements');
+    var list = r.data.settlements || [];
+    box.innerHTML = list.length ? list.map(function (x) {
+      return '<div class="row-item"><div class="r1"><span class="mono">' + x.slot_id + '</span>' +
+        '<span class="tag">' + x.pricing + '</span><span class="mono">曝光 ' + x.impressions + ' / 点击 ' + x.clicks + ' = ' + x.amount_fen + ' 分</span>' +
+        '</div><div class="r2">' + x.basis + '</div></div>';
+    }).join('') : '<div class="note">今日还没有结算记录。</div>';
+  }
+
+  async function settleCurrent() {
+    var s = st.slots[0];
+    if (!s) return;
+    await api('POST', '/api/v1/ad/settle', { slot_id: s.slot_id });
+    await loadStats();
+  }
+
+  /* ---------------- 启动 ---------------- */
+  function boot() {
+    $('hudDevice').textContent = DEVICE;
+    $('secretWarn').textContent = '演示说明：本页把 DEV-GAME 的密钥写在前端只为「打开即跑通」；真实接入应由游戏服务端持有密钥并代签，浏览器不得持有 secret。';
+    $('sigNote').textContent = '签名式：HMAC-SHA256(secret, METHOD + "\\n" + path + "\\n" + sha256hex(body) + "\\n" + ts + "\\n" + nonce)；ts 窗口 ±300s，nonce 600s 内不可重用';
+
+    $('shop').addEventListener('click', function (e) {
+      if (e.target.dataset.buy) buy(e.target.dataset.buy);
+    });
+    $('btnReload').addEventListener('click', function () { loadAccount(); loadStats(); });
+    $('btnReloadPage').addEventListener('click', function () { location.reload(); });
+    $('btnAdRefresh').addEventListener('click', loadStats);
+    $('btnAdSettle').addEventListener('click', settleCurrent);
+
+    // 广告点击 = 一次 click 事件
+    $('adBanner').addEventListener('click', function () { report('click'); });
+
+    (async function () {
+      await loadSlots();
+      await loadCatalog();
+      await loadAccount();
+      await loadStats();
+      await report('impression');   // 广告位进入视口即一次曝光
+    })();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();
+</script>
+</body>
+</html>

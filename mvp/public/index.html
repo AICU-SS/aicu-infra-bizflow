@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <link rel="icon" href="data:," />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BizFlow 运营验证台</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="title">BizFlow 运营验证台</div>
+      <div class="subtitle">语义来源：bizflow-server（步进表 / 签名域 / 哈希链 / 租户边界）</div>
+    </div>
+    <div class="topbar-right">
+      <label class="field">
+        <span>本页设备</span>
+        <select id="deviceSelect"></select>
+      </label>
+      <div class="status-lamp" id="wsLamp" title="WebSocket 状态"></div>
+      <div class="status-text" id="wsStatusText">未连接</div>
+      <div class="mode-badge" id="modeBadge" title="当前缺陷模式（悬停查看开启项）">正确模式</div>
+      <div class="weight-count" id="weightCount" title="总权重 / 有效权重">权重 0/0</div>
+    </div>
+  </header>
+
+  <!-- 模式切换提示条 -->
+  <div class="mode-hint" id="modeHint" hidden>
+    哈希域 / 签名域已切换，建议重置数据后重做对照实验。
+  </div>
+
+  <!-- 视图页签 -->
+  <nav class="viewtabs" id="viewTabs">
+    <button class="viewtab active" type="button" data-view="console">运营操作台</button>
+    <button class="viewtab" type="button" data-view="mall">商城</button>
+    <button class="viewtab" type="button" data-view="ads">广告位</button>
+    <a class="viewtab link" href="demo/game.html" target="_blank" rel="noopener">接入示例（第三方小游戏）↗</a>
+    <span class="viewtab-note">操作台看缺陷对照；商城 / 广告位走 /api/v1 真实接口；接入示例是独立的第三方页面。</span>
+  </nav>
+
+  <div class="view" id="view-console">
+  <!-- 主体三栏 -->
+  <main class="layout">
+    <!-- 左栏 -->
+    <aside class="col col-left">
+      <section class="panel">
+        <h2>我的设备</h2>
+        <div class="device-card" id="deviceCard">
+          <div class="device-row"><span class="k">设备 ID</span><span class="v" id="dcId">—</span></div>
+          <div class="device-row"><span class="k">租户</span><span class="v" id="dcTenant">—</span></div>
+          <div class="device-row">
+            <span class="k">Secret</span>
+            <span class="v secret" id="dcSecret">—</span>
+            <button class="btn mini" id="secretToggle" type="button">显隐</button>
+            <button class="btn mini" id="secretCopy" type="button">复制</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>实验任务清单</h2>
+        <div class="task-progress">
+          <div class="progress-track"><div class="progress-fill" id="taskProgressFill"></div></div>
+          <div class="progress-text" id="taskProgressText">0 / 10</div>
+        </div>
+        <ul class="task-list" id="taskList"></ul>
+      </section>
+
+      <section class="panel">
+        <h2>缺陷开关</h2>
+        <div class="switch-group">
+          <div class="group-title">鉴权</div>
+          <div id="groupAuth"></div>
+        </div>
+        <div class="switch-group">
+          <div class="group-title">越权</div>
+          <div id="groupAuthz"></div>
+        </div>
+        <div class="switch-group">
+          <div class="group-title">一致性</div>
+          <div id="groupCons"></div>
+        </div>
+        <div class="switch-actions">
+          <button class="btn" id="switchAllOn" type="button">全开</button>
+          <button class="btn" id="switchAllOff" type="button">全关</button>
+          <button class="btn danger" id="resetData" type="button">重置数据</button>
+        </div>
+        <div class="switch-note">让位（40ms）是为可复现插入的人工窗口，非真实实现天然竞态。</div>
+      </section>
+    </aside>
+
+    <!-- 中栏 -->
+    <section class="col col-mid">
+      <div class="mid-toolbar">
+        <div class="script-buttons">
+          <button class="btn" id="scriptReorder" type="button">乱序 + 重投</button>
+          <button class="btn" id="scriptCrossDev" type="button">跨设备越权</button>
+          <button class="btn" id="scriptConcurrent" type="button">并发双计</button>
+        </div>
+        <label class="field inline">
+          <input type="checkbox" id="showAllTenants" />
+          <span>显示全部租户（靶场）</span>
+        </label>
+      </div>
+
+      <section class="panel">
+        <h2>开单</h2>
+        <form id="initForm" class="init-form">
+          <label class="field">
+            <span>金额（分）</span>
+            <input type="number" id="initAmount" min="1" step="1" value="10000" />
+          </label>
+          <label class="field">
+            <span>支付方式</span>
+            <select id="initPayType">
+              <option value="wx">微信 wx</option>
+              <option value="alipay">支付宝 alipay</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>操作员</span>
+            <input type="text" id="initOperator" value="op-a" />
+          </label>
+          <button class="btn primary" type="submit">提交开单</button>
+        </form>
+      </section>
+
+      <section class="panel">
+        <h2>流水看板 <span class="panel-hint" id="flowCount"></span></h2>
+        <div class="flow-board" id="flowBoard">
+          <div class="empty-tip" id="flowEmpty">暂无流水。</div>
+        </div>
+      </section>
+    </section>
+
+    <!-- 右栏 -->
+    <aside class="col col-right">
+      <section class="panel collapsible open">
+        <h2 class="collapsible-head" data-target="panelLedger">见证链 <span class="chev"></span></h2>
+        <div class="collapsible-body" id="panelLedger">
+          <div id="ledgerView"></div>
+        </div>
+      </section>
+
+      <section class="panel collapsible open">
+        <h2 class="collapsible-head" data-target="panelWo">工单 <span class="chev"></span></h2>
+        <div class="collapsible-body" id="panelWo">
+          <div id="woView"></div>
+        </div>
+      </section>
+
+      <section class="panel collapsible open">
+        <h2 class="collapsible-head" data-target="panelStats">统计与投保 <span class="chev"></span></h2>
+        <div class="collapsible-body" id="panelStats">
+          <div id="statsView"></div>
+        </div>
+      </section>
+
+      <section class="panel collapsible open">
+        <h2 class="collapsible-head" data-target="panelLog">操作日志 <span class="chev"></span></h2>
+        <div class="collapsible-body" id="panelLog">
+          <div class="log-box" id="logBox"></div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <!-- 底栏注入条 -->
+  <footer class="inject-bar">
+    <div class="inject-item">
+      <label class="field">
+        <span>延迟 <span id="delayVal">0</span> ms</span>
+        <input type="range" id="inDelay" min="0" max="3000" step="50" value="0" />
+      </label>
+      <div class="inject-note">让请求排队延迟，配合断连重投观察。</div>
+    </div>
+    <div class="inject-item">
+      <label class="field">
+        <span>重复次数 <span id="dupVal">0</span></span>
+        <input type="range" id="inDuplicate" min="0" max="3" step="1" value="0" />
+      </label>
+      <div class="inject-note">同一报文重发，复现幂等 / REPLAY_NONCE。</div>
+    </div>
+    <div class="inject-item">
+      <label class="field">
+        <input type="checkbox" id="inDrop" />
+        <span>丢弃响应</span>
+      </label>
+      <div class="inject-note">服务端收到但客户端收不到 ack，观察重投。</div>
+    </div>
+    <div class="inject-item">
+      <label class="field">
+        <input type="checkbox" id="inEmptyNonce" />
+        <span>空 nonce</span>
+      </label>
+      <div class="inject-note">配合 H02：空 nonce 旁路 / BAD_REQUEST。</div>
+    </div>
+    <div class="inject-item">
+      <label class="field">
+        <input type="checkbox" id="inTamper" />
+        <span>载荷篡改</span>
+      </label>
+      <div class="inject-note">复现 H03 / H09：换记录并重算 hash。</div>
+    </div>
+    <div class="inject-item">
+      <label class="field">
+        <input type="checkbox" id="inTopicDevice" />
+        <span>跨设备签名</span>
+      </label>
+      <div class="inject-note">配合 H05：用另一台设备密钥签名（越权）。</div>
+    </div>
+    <div class="inject-item">
+      <label class="field">
+        <input type="checkbox" id="inNoSign" />
+        <span>不签名</span>
+      </label>
+      <div class="inject-note">配合 H01：未注册设备 / 缺签名实验。</div>
+    </div>
+    <div class="inject-item btns">
+      <button class="btn" id="btnClose" type="button">断连</button>
+      <button class="btn" id="btnReopen" type="button">重连</button>
+      <button class="btn" id="btnReorder" type="button">一键乱序剧本</button>
+    </div>
+  </footer>
+  </div><!-- /view-console -->
+
+  <!-- ===================== 商城视图 ===================== -->
+  <div class="view" id="view-mall" hidden>
+    <main class="layout">
+      <aside class="col col-left">
+        <section class="panel">
+          <h2>结算账户</h2>
+          <label class="field">
+            <span>账户</span>
+            <select id="mallAccount">
+              <option value="acc-player-1">acc-player-1（玩家钱包）</option>
+              <option value="acc-a1">acc-a1（收银台 A1）</option>
+              <option value="acc-a2">acc-a2（收银台 A2）</option>
+            </select>
+          </label>
+          <div class="device-card" style="margin-top:10px">
+            <div class="device-row"><span class="k">余额</span><span class="v big" id="mallBalance">—</span></div>
+            <div class="device-row"><span class="k">租户</span><span class="v">T1（唯一租户）</span></div>
+            <div class="device-row"><span class="k">签名设备</span><span class="v" id="mallDevice">—</span></div>
+          </div>
+          <div class="switch-actions">
+            <button class="btn" id="mallRefresh" type="button">刷新账户与货架</button>
+            <button class="btn" id="mallIdem" type="button">重投上一笔下单（验幂等）</button>
+          </div>
+          <div class="switch-note">下单 / 支付 / 退款全部走 /api/v1 真实 HTTP 接口，HMAC 签名与第三方游戏完全同一套。</div>
+        </section>
+
+        <section class="panel">
+          <h2>背包 · 已发道具</h2>
+          <div id="mallItems" class="mini-list"><div class="empty-tip">暂无道具。</div></div>
+        </section>
+      </aside>
+
+      <section class="col col-mid">
+        <section class="panel">
+          <h2>货架 <span class="panel-hint" id="mallCatalogHint"></span></h2>
+          <div id="mallCatalog" class="sku-grid"><div class="empty-tip">加载中…</div></div>
+        </section>
+        <section class="panel">
+          <h2>我的订单 <span class="panel-hint" id="mallOrderHint">本进程内下单记录</span></h2>
+          <div id="mallOrders" class="mini-list"><div class="empty-tip">还没有订单。</div></div>
+        </section>
+      </section>
+
+      <aside class="col col-right">
+        <section class="panel collapsible open">
+          <h2 class="collapsible-head">接口往返 <span class="chev"></span></h2>
+          <div class="collapsible-body">
+            <div class="log-box" id="httpLog"></div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- ===================== 广告位视图 ===================== -->
+  <div class="view" id="view-ads" hidden>
+    <main class="layout two">
+      <section class="col col-mid">
+        <section class="panel">
+          <h2>投放中的广告位 <span class="panel-hint" id="adHint"></span></h2>
+          <div id="adSlots" class="sku-grid"><div class="empty-tip">加载中…</div></div>
+        </section>
+        <section class="panel">
+          <h2>结算记录 <span class="panel-hint" id="adSettleHint">按（广告位, 日期）唯一</span></h2>
+          <div id="adSettlements" class="mini-list"><div class="empty-tip">尚未结算。</div></div>
+        </section>
+      </section>
+
+      <aside class="col col-right">
+        <section class="panel">
+          <h2>上报口径</h2>
+          <label class="field">
+            <span>批量条数（每次按钮上报多少条事件）</span>
+            <input type="number" id="adBatch" min="1" max="500" step="1" value="10" />
+          </label>
+          <div class="switch-actions">
+            <button class="btn" id="adRefresh" type="button">刷新广告位与计数</button>
+            <button class="btn" id="adResettle" type="button">重算今日全部结算</button>
+            <button class="btn" id="adReplay" type="button">重投上一批（验判重）</button>
+          </div>
+          <div class="switch-note">
+            计费口径（假设，可改）：CPM = 四舍五入(曝光 ÷ 1000 × 千次单价)；CPC = 点击 × 单次价。
+            事件按 event_id 与 client_req_id 双唯一，重复上报返回 DUPLICATE_EVENT 且不计费。CPA 字段预留、本轮不结算。
+          </div>
+        </section>
+
+        <section class="panel collapsible open">
+          <h2 class="collapsible-head">接口往返 <span class="chev"></span></h2>
+          <div class="collapsible-body">
+            <div class="log-box" id="httpLog2"></div>
+          </div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script src="proto.js"></script>
+  <script src="app.js"></script>
+  <script src="api.js"></script>
+  <script src="mall.js"></script>
+</body>
+</html>

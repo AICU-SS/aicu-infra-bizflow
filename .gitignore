@@ -34,3 +34,11 @@ logs/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# MVP 运行时数据（mvp/ 源码、migrations、public、docs、脚本、种子 SQL 照常入库）
+# 只忽略二进制库文件与端口标记，不要把整个 mvp/ 目录忽略掉
+mvp/data/*.db
+mvp/data/*.db-wal
+mvp/data/*.db-shm
+mvp/data/.port
+mvp/logs/

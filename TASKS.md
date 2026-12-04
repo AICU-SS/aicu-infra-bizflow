@@ -21,7 +21,7 @@
 
 **当前：**
 
-（空——上一条目已收工，完成记录移入 §6 末条）
+（空——上一条目已收工，完成记录移入 §6 首条）
 
 ---
 
@@ -54,7 +54,7 @@
 | T5 | 追溯修复：文档引用 `e:/code/bscode/` 改为仓内相对路径或显式标注外部依赖 | agent | ✅ 已完成（2026-10-19） | 6 份第一阶段文档的 6 处 `file:///e:/code/bscode/...` 交叉引用改为仓内相对路径（`./XXX.md` / `./internal/...`）；README §已知差距#5 标注已修复；无盘符死链 |
 | T6 | 与 cane-sdk 的记录格式对齐（共享主仓记录格式规范 specs v0.9） | agent | ✅ 已完成（2026-10-19 定稿，对齐 specs/aicu_witness_record.h v0.9） | 两仓用同一字段级规范：固定头 + 链式哈希 + 锚点 + 算力归因骨架（封套共享），payload 各域自有；定稿唯一实质修正 `impl_id` 枚举冲突（bizflow 云端=3=AIC_IMPL_BIZFLOW_CLOUD，草案级曾误用 2 与 cane 冲突）；字段名/宽度/哈希输入域/续链语义/字节序全对齐；`go build ./...` + `go test ./...` 全绿、零回归 |
 | T7 | **cane↔bizflow 摄入协议对齐设计 + 路线 A 实现**（接管核查发现的跨仓断裂点） | 小玄子（设计+实现）/ 用户（拍板路线） | ✅ 已完成（2026-10-21 实现；**2026-10-23 用户再次正式确认走 A**） | 设计：`docs/archive/takeover-T4-T13-2026-10-19-23/T7-cane-bizflow摄入协议对齐.md`（三方比对+4 断裂点实证+字段映射+路线 A/B/C+待拍板项）。实现（路线 A，用户拍板）：`ledger.ComputeCaneRecordHash` + `ledger.CaneGenesisHash`（精确复刻 `lightapp_witness.c`）；`IngestAtomic` origin 感知（cane 域自洽校验 + cane genesis 锚点）；`IngestCane` 解码 `payload_hex`→解析 `cane_txn_t` 16B→映射业务字段（`biz_flow_id=deviceID-seq`，用户拍板）；handler 按 `origin` 分流；新增测试 6 例全绿（go1.26.7 本地）；`go build`/`go vet`/`go test` 全绿。**不私改 cane、不私改 specs**；路线 B（cane 升 specs 完整封套）仍可作终态归一，待用户许可。**2026-10-23 用户再次确认「走 A」**：T7 §6 四项拍板项全部勾销（见 §6 末条），双轨制维持，路线 B 未启动 |
-| T8 | specs v0.9 §3.4 `clock_trust` 表述歧义上报（线二议题） | 小玄子（拟稿）/ 用户（转主仓） | 🟢 待办 | §3.4 输入域既含「固定头(version..len)」（结构体内 trust 在 len 前）又末尾显式列 `clock_trust`，双实现均按「结构体位置、末尾不重复」落地且互相对拍一致，但第三方按字面可实现成双份——拟一份主仓勘误/澄清建议，**不在本仓私改 specs** |
+| T8 | specs v0.9 §3.4 `clock_trust` 表述歧义上报（线二议题） | 小玄子（拟稿）/ 用户（转主仓） | 🟡 拟稿完成，待用户转主仓（2026-12-04） | 已产出 `docs/勘误建议-specs-v0.9-3.4-clock_trust输入域歧义-2026-12-04.md`：逐字段核实两实现均按「固定头内一次、末尾不重复」落地（bizflow `ComputeRecordHash` 的 `clockTrust` 在 `tsUtc`↔`recLen` 间；cane 域 `ComputeCaneRecordHash` 的 `trust` 在 `ts`↔`len` 间）；推荐方案 A＝删 §3.4 末尾重复项、保留结构位置，纯表述改动零回归。附带请主仓裁决版本号（严格按 §6.1 则 v0.9→v0.10；若认定纯注释澄清则不递增）。**未私改 specs/、未改 .go** |
 | T9 | README/TASKS 口径刷新（消除过期状态） | 小玄子 | ✅ 已完成（随 T7 同批，2026-10-21） | README「当前状态」见证链段改为「已对齐（路线 A 已实现）」；「已知差距」#1 改写为「已对齐·路线 A」；「路线」第二阶段由 🔴 改 ✅；TASKS §2 本地 Go 工具链 ❌→✅（go1.26.7 实测纠正） |
 | T10 | 代码审查轮：红线 9 条 + T4/T6/T7 新码审查 | 小玄子 | ✅ 已完成（2026-10-22；A3 于 2026-10-23 修复后全部问题项闭环） | 产出 `docs/archive/takeover-T4-T13-2026-10-19-23/T10-代码审查记录.md`：红线九条逐条自检（8 ✅ / 1 ⚠️）；问题分级 **B1 阻断 1 项**（`StatHook` 声称幂等但 done 态重复执行会重复累加金额——违反红线 #4）+ A 建议 3 项（HTTP 见证端点缺 nonce 去重 / 雪花 nodeID 静默截断 / cane `clock_trust` uint8 承载 4B）+ R 记录 5 项（supervisor 组不套 Tenant 为有意设计等）；T7 路线 A 新码一并自查。**闭环轨迹**：B1 → T14 修复；A1/A2 → 2026-10-22 修复；A4 → 同日拍板实现；**A3 → 2026-10-23 修复**（wire 升宽 uint32 + 封套投影双守卫 + 双 RV + 影响分析修正，见 §6 末条），至此 T10 问题项全部闭环 |
 | T11 | 测试补强（矩阵 + 执行） | 小玄子（设计+编码）/ 本地执行 | ✅ 已完成（2026-10-22，本地 go1.26.7） | 产出 `docs/archive/takeover-T4-T13-2026-10-19-23/T11-测试补强矩阵与执行.md`；新增纯逻辑用例 **35 例**（middleware 10 / mqtt 9 / id 6 / router 5 / service 5），覆盖此前零测试的 `middleware`/`mqtt`/`id`/`router` 与状态机/租户集合原子；`go build`/`go vet`/`go test ./...` 全绿。依赖 DB 的 `handler`（Health/Transaction/Trace/DeviceInit）与端到端仍未覆盖（需 Docker），已在矩阵标注；T10 **B1** 复现用例需 DB，未编写（判定仍为静态走读） |
@@ -79,6 +79,8 @@
 - 本仓无顶层 README 的历史已修复；后续协作者以 README 定位声明为准，勿把本仓当产品线维护。
 
 ## 6. 完成记录
+
+- **2026-12-04（T8：specs v0.9 §3.4 `clock_trust` 歧义勘误建议稿）**：小玄子（WorkBuddy）完成 T8 拟稿，产出 `docs/勘误建议-specs-v0.9-3.4-clock_trust输入域歧义-2026-12-04.md`。实证核对该歧义的两侧：① specs §3.1 固定头字段顺序为 `version → seq → ts_uptime_ms → ts_utc → clock_trust → len → prev_hash → hash`，`clock_trust` 属于 `version..len` 闭区间；② §3.4 原文 `H( prev_hash ‖ 固定头(version..len) ‖ … ‖ payload ‖ clock_trust )` 末尾再列一次，第三方按字面可实现成双份。逐字段核对两实现口径一致（**均 1 次、末尾不重复**）：bizflow `internal/ledger/ledger.go:56–80` `ComputeRecordHash` 的 `clockTrust` 在 `tsUtc` 与 `recLen` 之间；cane 域 `ledger.go:125–136` `ComputeCaneRecordHash` 与 `cane-sdk/src/lightapp_witness.c:12–14` 的 `trust` 在 `ts` 与 `len` 之间。推荐方案 A＝删末尾重复项、保留结构位置，**纯表述改动、零代码改动、零回归**；方案 B（缩窄固定头范围）因与 §3.1 字段顺序矛盾不推荐。附带观察：§3.4 以「算力归因段 / payload」概括多字段，建议主仓同批明确「段内按结构体字段顺序逐字段写入」。**版本号待主仓裁决**：严格按 CONSTRAINTS §6.1 则 v0.9→v0.10，若认定纯注释澄清则不递增，本仓不预判。**边界**：未改主仓 `specs/`、未改任何 `.go` 源码/测试、未改主仓 README/TASKS；仅新增建议稿 + 回写本文件 §0/§3/§6。T8 状态改为 🟡「拟稿完成，待用户转主仓」，后续走主仓草案 → 三域≥两域对齐 → 升 specs 流程，本仓不主动推进。
 
 - **2026-12-02（接管后 T4–T13 文档归档）**：接管后 10 份设计/编码/测试/联调文档（本地验证记录 / 接管后开发计划 / T4 落地实现 / T6 记录格式对齐 / T7 cane↔bizflow 摄入协议对齐 / T10 代码审查 / T11 测试补强 / T12 端到端联调 / T13 config_hash 实际取值 + 第二阶段草案）已从 `docs/` **完整无改动** 迁至 `docs/archive/takeover-T4-T13-2026-10-19-23/`（第二阶段草案仍在 `docs/` 根下，因它是唯一仍活跃的"第二阶段"语义文档，内部依赖的已归档文档路径已改）。归档背景：接管后 5 天（2026-10-19 → 10-23）密集交付的 10 份文档使命全部闭环——T4/T6 编码落地、T7 路线 A 四拍板全勾销、T10 红线审查 5 问题全修复、T11 35 例纯逻辑全绿、T12 真 PG/Redis/MQTT 20/20 联调（含 2 真 bug 实证修复）、T13 指纹落地、T14 B1 幂等修复 + 9 例含反向验证。归档后 `docs/` 根下仅剩第二阶段草案一份，目录干净。外部引用修复：README.md（§3 状态行 5 处 + 接管说明 + 已知差距 3 处 + 路线 §1 处）、TASKS.md（§2 证据行 4 处 + §3 任务清单 + §6 历史记录）、docs/第二阶段草案（5 处跨目录）、internal/ledger/ledger.go 注释（1 处）。archive 内部 4 份有互相引用（T4/T6/T7/T10 + 接管计划），批量改为同目录相对路径（`docs/T7-xxx` → `T7-xxx`）。git commit 前的 `git status`：18 个 D（9 阶段一 + 9 接管后）+ 6 个 M（README/TASKS/第二阶段草案/deploy/init.sql/ledger.go）+ 2 个 newdir（archive/phase1-豆包/ + archive/takeover-T4-T13-2026-10-19-23/）。**仍保留为理解现有实现的权威依据**——接管后代码里的注释和红线校验（`internal/service/*`、`internal/ledger/*`、`internal/config/*`）仍以 T 文档定稿为准，只是从活跃编辑区搬到了 archive。
 

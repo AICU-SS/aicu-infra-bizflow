@@ -19,7 +19,7 @@ import (
 //
 // origin 区分记录来源（路线 A）：
 //   - "bizflow"（默认，缺省）：按 bizflow 封套自洽校验（既有行为，向后兼容）；
-//   - "cane"：按 cane 设备侧输入域自洽校验 + cane_txn_t 映射（见 docs/T7-...）。
+//   - "cane"：按 cane 设备侧输入域自洽校验 + cane_txn_t 映射（见 doc/T7-...）。
 type IngestRecord struct {
 	Version    uint8  `json:"version"`
 	Seq        uint32 `json:"seq"`
@@ -132,7 +132,7 @@ func (s *LedgerIngestService) IngestCane(ctx context.Context, r IngestRecord, de
 
 // ---- 路线 A：cane_txn_t（16B 定长，BE）解析与字段映射 ----
 // 布局（对齐 cane-sdk lightapp.h:381）：magic(2)|biz_type(1)|pay_type(1)|result(1)|
-// rsv(1)|amount_fen(4)|err_code(2)|req_id(4) = 16B。详见 docs/T7-... §3。
+// rsv(1)|amount_fen(4)|err_code(2)|req_id(4) = 16B。详见 doc/T7-... §3。
 const (
 	caneTxnMagic = 0x5443 // "TC"
 )

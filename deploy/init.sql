@@ -1,6 +1,6 @@
 -- =====================================================================
 -- BizFlow 第一阶段 DDL + 初始化种子数据
--- 对齐文档：docs/archive/phase1-豆包/BizFlow第一阶段DDL草案.md（豆包审阅批注定稿版）
+-- 对齐文档：doc/archive/phase1-豆包/BizFlow第一阶段DDL草案.md（豆包审阅批注定稿版）
 -- 数据库：PostgreSQL 16
 -- 特性：
 --   * 所有 CREATE TABLE 使用 IF NOT EXISTS，脚本可重复执行幂等。

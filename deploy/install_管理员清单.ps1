@@ -166,5 +166,5 @@ Write-Host "==============================================" -ForegroundColor Gre
 Write-Host "  所有中间件已启动，接下来你可以在另一个终端（无需管理员）：" -ForegroundColor Green
 Write-Host "    cd e:\code\bscode" -ForegroundColor Green
 Write-Host "    go run ./cmd/server" -ForegroundColor Green
-Write-Host "  然后按 docs/本地验证记录.md 「二、步骤 3~5」跑接口联调。" -ForegroundColor Green
+Write-Host "  然后按 doc/本地验证记录.md 「二、步骤 3~5」跑接口联调。" -ForegroundColor Green
 Write-Host "==============================================" -ForegroundColor Green

@@ -1,4 +1,4 @@
-﻿# BizFlow 本地交易中心（简易版）· MVP
+# BizFlow 本地交易中心（简易版）· MVP
 
 > 第二轮产物。第一轮是「四项能力验证器」，这一轮升级为**能被 HTML 小游戏真实接入的本地交易中心简易版**：
 > 数据从内存搬到 **SQLite 单文件**，业务面从「状态机 + 账本」扩到**商城交易**与**广告投放计费**，
@@ -23,7 +23,7 @@
 4. `start.cmd` 已按 **CRLF + UTF-8** 存盘（LF 换行会让 cmd 解析中文时错位），改这个文件时别把换行改回 LF。
 5. 环境变量：`PORT` 改端口、`BIZFLOW_DB` 改库文件路径（相对路径按**当前工作目录**解析，建议给绝对路径）。
 
-**版本控制**：本目录已准备纳入 `bizflow-server` 仓（路径 `mvp/`）。`data/*.db`、`*.db-wal`、`*.db-shm`、`data/.port`、日志都不进 git——见仓根 `.gitignore`。源码、`migrations/`、`public/`、`docs/`、脚本和种子 SQL 全部可入库。
+**版本控制**：本目录已准备纳入 `bizflow-server` 仓（路径 `mvp/`）。`data/*.db`、`*.db-wal`、`*.db-shm`、`data/.port`、日志都不进 git——见仓根 `.gitignore`。源码、`migrations/`、`public/`、`doc/`、脚本和种子 SQL 全部可入库。
 
 **三个入口**
 
@@ -65,8 +65,8 @@ bizflow-server/                 ← Git 仓根（本目录以 mvp/ 出现在仓�
    │  ├─ restart-check.js       跨进程重启持久化（15 条断言）
    │  ├─ concurrency-check.js   跨进程并发正确性（14 条断言）
    │  └─ ad-check.js            广告计费可核账（11 条断言）
-   ├─ docs/协议与UI契约.md       第一轮语义来源/签名/WS + 第二轮 §9–13（存储·/api/v1·计费·UI）
-   ├─ docs/screenshot-*.png     商城 / 广告位 / 接入示例 / 两态取证截图
+   ├─ doc/协议与UI契约.md       第一轮语义来源/签名/WS + 第二轮 §9–13（存储·/api/v1·计费·UI）
+   ├─ doc/screenshot-*.png     商城 / 广告位 / 接入示例 / 两态取证截图
    ├─ README.md（本文）
    └─ 验证记录.md                实测数据与逐条 expected/actual
 ```
@@ -292,6 +292,6 @@ node tools\ad-check.js          # 11 条：广告计费可核账（data/ad-check
 
 ## 十一、与 `bizflow-server` 的关系
 
-- 本 MVP 的**语义**（步进表、签名域、哈希链布局、租户边界）来自同仓上层的 Go 实现（`E:\code\AICU-SS\bizflow-server\internal\…`）的源码行，出处写在 `docs/协议与UI契约.md`（行号按搬家前的仓库快照记录）。
+- 本 MVP 的**语义**（步进表、签名域、哈希链布局、租户边界）来自同仓上层的 Go 实现（`E:\code\AICU-SS\bizflow-server\internal\…`）的源码行，出处写在 `doc/协议与UI契约.md`（行号按搬家前的仓库快照记录）。
 - 该仓**本轮一个字节未动**，它自己的工作区改动保持原样。
 - 缺陷开关用来复现那里体检出的问题；修不修那个仓不在本轮范围。

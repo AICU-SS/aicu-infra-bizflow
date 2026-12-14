@@ -1,11 +1,11 @@
-# BizFlow 本地交易中心（简易版）· MVP
+﻿# BizFlow 本地交易中心（简易版）· MVP
 
 > 第二轮产物。第一轮是「四项能力验证器」，这一轮升级为**能被 HTML 小游戏真实接入的本地交易中心简易版**：
 > 数据从内存搬到 **SQLite 单文件**，业务面从「状态机 + 账本」扩到**商城交易**与**广告投放计费**，
 > 接口本轮一次定型（`/api/v1`），同时保留第一轮的四项能力验证与九个缺陷开关。
 >
-> 当前位置：`E:\code\AICU-SS\bizflow-server\mvp\`（即 bizflow-server 仓里的 `mvp/` 子目录，自 2026-12-02 起从容器根 `bizflow-mvp/` 整目录搬入）。
-> 语义来源仍是同仓上层的 `internal/`（`E:\code\AICU-SS\bizflow-server` 的 Go 实现，**只读参考，一个字节未改**）。
+> 当前位置：`E:\code\AICU-SS\aicu-infra-bizflow\mvp\`（即 aicu-infra-bizflow 仓里的 `mvp/` 子目录，自 2026-12-02 起从容器根 `bizflow-mvp/` 整目录搬入）。
+> 语义来源仍是同仓上层的 `internal/`（`E:\code\AICU-SS\aicu-infra-bizflow` 的 Go 实现，**只读参考，一个字节未改**）。
 > 本目录是独立实现（Node），不是那个 Go 实现的分支；除本目录与根 `.gitignore` 外，不往仓里别处写任何文件。运行时数据（`data/*.db*`、`.port`、日志）不进版本控制。
 
 ---
@@ -18,7 +18,7 @@
    - 找 node（PATH / 豆包运行时内置 node / Program Files 三处依次探测）；
    - 打印版本，并探测 `require('node:sqlite')` 是否可用（本机实测 **v22.23.2 免 flag 可用**，只有一条 ExperimentalWarning）；
    - 起服务，2 秒后自动打开浏览器（端口从 `%~dp0data\.port` 读，8787 被占也能打开对的那个）。
-2. **命令行**：`cd` 进本目录后 `node server.js`；或者从**任何**目录 `node E:\code\AICU-SS\bizflow-server\mvp\server.js`——库、迁移、静态目录全部按 `__dirname` 定位，与当前工作目录无关。
+2. **命令行**：`cd` 进本目录后 `node server.js`；或者从**任何**目录 `node E:\code\AICU-SS\aicu-infra-bizflow\mvp\server.js`——库、迁移、静态目录全部按 `__dirname` 定位，与当前工作目录无关。
 3. 端口被占用时服务会自动 +1 试探（8787→8792），实际端口看控制台第一行，同时写入 `data/.port`。
 4. `start.cmd` 已按 **CRLF + UTF-8** 存盘（LF 换行会让 cmd 解析中文时错位），改这个文件时别把换行改回 LF。
 5. 环境变量：`PORT` 改端口、`BIZFLOW_DB` 改库文件路径（相对路径按**当前工作目录**解析，建议给绝对路径）。

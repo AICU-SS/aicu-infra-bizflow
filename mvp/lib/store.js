@@ -218,6 +218,57 @@ function refundOrder(o, opts = {}) {
   });
 }
 
+/**
+ * 入账（唯一一处「余额增加」的事务性入口，方向与支付相反）
+ *
+ * 用途：外部收支落账——营业款结转、初始资本注入。不做撮合、不发道具、不动订单状态机。
+ * 幂等键 = client_req_id：账本里已有同 (device_id, client_req_id) 的记录就直接返回，
+ * 不重复加钱、不重复记链。BEGIN IMMEDIATE 下写入是单线程的，所以这个前置查不会和
+ * 另一笔并发入账打架（与 createFlow 的幂等前置同款理由）。
+ */
+function creditAccount(o, opts = {}) {
+  const amount = Math.round(Number(o.amount_fen) || 0);
+  if (!(amount > 0)) return { ok: false, code: 'BAD_AMOUNT', msg: 'amount_fen 必须是正整数（分）' };
+  if (!o.client_req_id) return { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' };
+  return inTx((h) => {
+    const acc = h.prepare('SELECT account_id, balance_fen FROM account WHERE account_id = ?').get(o.account_id);
+    if (!acc) return { ok: false, code: 'ACCOUNT_NOT_FOUND', msg: `账户 ${o.account_id} 不存在` };
+    const deviceId = o.device_id || 'DEV-CREDIT';
+    const pre = h.prepare('SELECT biz_flow_id, amount_fen FROM ledger_record WHERE device_id = ? AND client_req_id = ?')
+      .get(deviceId, o.client_req_id);
+    if (pre) {
+      return { ok: true, code: 'OK_IDEMPOTENT', credit: { biz_flow_id: pre.biz_flow_id, amount_fen: pre.amount_fen },
+        balance_fen: acc.balance_fen, ledger: null };
+    }
+    const id = o.biz_flow_id || rid('CF');
+    h.prepare('UPDATE account SET balance_fen = balance_fen + ?, updated_at = ? WHERE account_id = ?')
+      .run(amount, Date.now(), o.account_id);
+    let ledger = null;
+    if (typeof opts.buildRecord === 'function') {
+      const fake = {
+        biz_flow_id: id, client_req_id: o.client_req_id, device_id: deviceId, amount_fen: amount,
+        pay_type: 'transfer', biz_step: 3, txn_result: 'ok',
+      };
+      const a = h.prepare('SELECT tail_hash, tail_seq FROM ledger_anchor WHERE device_id = ?').get(deviceId);
+      const anchor = { hash: a ? a.tail_hash : '', seq: a ? a.tail_seq : 0 };
+      const rec = opts.buildRecord(anchor, fake);
+      h.prepare(`INSERT INTO ledger_record (device_id, seq, hash, prev_hash, biz_flow_id, client_req_id,
+        amount_fen, flow_state, txn_result, clock_trust, ts_utc, algo, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(deviceId, rec.seq, rec.hash, rec.prev_hash, rec.biz_flow_id, rec.client_req_id,
+          rec.amount_fen, rec.flow_state, rec.txn_result, rec.clock_trust || 0, rec.ts_utc, rec.algo, Date.now());
+      const upd = h.prepare('UPDATE ledger_anchor SET tail_hash = ?, tail_seq = ?, updated_at = ? WHERE device_id = ? AND tail_seq = ?')
+        .run(rec.hash, rec.seq, Date.now(), deviceId, anchor.seq);
+      if (!upd.changes) {
+        if (!a) h.prepare('INSERT INTO ledger_anchor (device_id, tail_hash, tail_seq, updated_at) VALUES (?,?,?,?)').run(deviceId, rec.hash, rec.seq, Date.now());
+        else abort('ANCHOR_CONFLICT', '锚点被并发推进');
+      }
+      ledger = { seq: rec.seq, hash: rec.hash };
+    }
+    const bal = h.prepare('SELECT balance_fen FROM account WHERE account_id = ?').get(o.account_id).balance_fen;
+    return { ok: true, code: 'OK', credit: { biz_flow_id: id, amount_fen: amount, reason: o.reason || '' }, balance_fen: bal, ledger };
+  });
+}
+
 function accountGet(accountId) {
   return dbx.get('SELECT account_id, tenant_id, balance_fen, updated_at FROM account WHERE account_id = ?', accountId) || null;
 }
@@ -433,7 +484,7 @@ module.exports = {
   STEP: SM.STEP,
   utcDay, rid,
   getFlow, listFlows, findByKey, createFlow, casAdvance, setLastCode,
-  settleOrder, refundOrder,
+  settleOrder, refundOrder, creditAccount,
   accountGet, accountList, productList, itemList,
   addWorkOrder, hasMark, countMark, listWorkOrders,
   statAdd, statApply, statList,

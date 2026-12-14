@@ -376,12 +376,7 @@ func chainTail(db *gorm.DB) (string, uint32) {
 func ingestBatch(recs []ingestRec) (int, int) {
 	ts := time.Now().Unix()
 	nonce := randHex(16)
-	// 传输层 HMAC（与 MQTT 同源）：biz_flow_id/client_req_id 为空串
-	raw := "" + "" + deviceID + fmt.Sprintf("%d", ts) + nonce
-	mac := hmac.New(sha256.New, []byte(deviceSec))
-	mac.Write([]byte(raw))
-
-	acc, brk, _ := ingestBatchWithNonce(recs, ts, nonce, hex.EncodeToString(mac.Sum(nil)))
+	acc, brk, _ := ingestBatchWithNonce(recs, ts, nonce, ingestSign(ts, nonce, recs))
 	return acc, brk
 }
 
@@ -588,15 +583,16 @@ func ledgerVerify() {
 	// 续链判定必拒（broken=1, HTTP 200）。故断言码 409 才能区分
 	// 「nonce 层拒绝」与「业务层碰巧拒绝」。
 	replayRec := bizflowRec(tailHashForReplay(db), tailSeq+4, cfgHash, "BF-LEDGER-REPLAY")
+	replayBatch := []ingestRec{replayRec}
 	ts1, nonce1 := time.Now().Unix(), randHex(16)
-	sign1 := ingestSign(ts1, nonce1)
-	acc1, brk1, code1 := ingestBatchWithNonce([]ingestRec{replayRec}, ts1, nonce1, sign1)
+	sign1 := ingestSign(ts1, nonce1, replayBatch)
+	acc1, brk1, code1 := ingestBatchWithNonce(replayBatch, ts1, nonce1, sign1)
 	if code1 == 200 && acc1 == 1 && brk1 == 0 {
 		ok("nonce 重放测试：首发成功")
 	} else {
 		bad(fmt.Sprintf("nonce 重放测试首发异常: code=%d acc=%d brk=%d", code1, acc1, brk1))
 	}
-	acc2, brk2, code2 := ingestBatchWithNonce([]ingestRec{replayRec}, ts1, nonce1, sign1)
+	acc2, brk2, code2 := ingestBatchWithNonce(replayBatch, ts1, nonce1, sign1)
 	if code2 == http.StatusConflict && acc2 == 0 && brk2 == 0 {
 		ok("同 nonce 重放被拒（409，T10 A1）")
 	} else {
@@ -610,9 +606,20 @@ func tailHashForReplay(db *gorm.DB) string {
 	return hash
 }
 
-// ingestSign 传输层 HMAC（与 MQTT 同源，biz_flow_id/client_req_id 为空串）
-func ingestSign(ts int64, nonce string) string {
-	raw := "" + "" + deviceID + fmt.Sprintf("%d", ts) + nonce
+// ingestSign 传输层 HMAC（H-03：records 摘要进签名域）。
+// biz_flow_id/client_req_id 为空串（ingest 端点语义），签名域 =
+// device_id|ts|nonce|"|rec="+sha256(records 规范化 JSON)。
+// 与服务端 mqtt.Verify(RecordsDigest) 逐字节对齐：两边都用 encoding/json
+// 对同构 struct 序列化，字段顺序确定。
+func ingestSign(ts int64, nonce string, recs []ingestRec) string {
+	body, err := json.Marshal(recs)
+	if err != nil {
+		bad("ingestSign: marshal records failed: " + err.Error())
+		return ""
+	}
+	sum := sha256.Sum256(body)
+	digest := hex.EncodeToString(sum[:])
+	raw := "" + "" + deviceID + fmt.Sprintf("%d", ts) + nonce + "|rec=" + digest
 	mac := hmac.New(sha256.New, []byte(deviceSec))
 	mac.Write([]byte(raw))
 	return hex.EncodeToString(mac.Sum(nil))

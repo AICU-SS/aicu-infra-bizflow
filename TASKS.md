@@ -1,4 +1,4 @@
-# TASKS — 任务交互文档（bizflow-server）
+# TASKS — 任务交互文档（aicu-infra-bizflow）
 
 > 用途：本仓任务与交互状态的**唯一管理入口**。任何会话/协作者（含 AI）开工前先读本文件；状态变化必须回写本文件。
 > 立档：2026-10-18（AICU-SS 组织归位轮）。上游依据：主仓《B31-组织扩张审评-bizflow与cane两仓.md》。
@@ -79,6 +79,8 @@
 - 本仓无顶层 README 的历史已修复；后续协作者以 README 定位声明为准，勿把本仓当产品线维护。
 
 ## 6. 完成记录
+
+- **2026-12-04（P0 设备鉴权链 H-01/H-02/H-03 修复）**：小玄子（WorkBuddy）按用户「参考案例给建议并继续工作」授权，依主仓 `doc/D68` + OWASP ASVS V6/V8/V16 / NIST AC-6 案例完成修复。**TDD**：三负向测试先红灯（H-03 字段缺失编译失败、H-01/H-02 纯函数未定义）再修复转绿。**H-01**：新增纯函数 `secretLookupDecision(err, allowDraft)`——仅 `ErrRecordNotFound` + 显式 `WithUnregisteredDraft(true)` 才跳过验签（默认关闭），DB 抖动/超时/断连一律 503 fail-closed（原 `if err != nil { return true }` 是 P0 fail-open）。**H-02**：`nonceRejected(nonce, dedupOn)` 无条件拒绝空 nonce（400），不再因 `rdb==nil` 或空值绕过防重放。**H-03**：`mqtt.Payload` 新增可选 `RecordsDigest`；ingest 端点 `mqtt.RecordsDigestFrom(records)` 独立重算 `sha256(json(records))` 并强制进签名域（`|rec=` 域标签消歧），e2e `ingestSign(ts,nonce,recs)` 同步新格式；**MQTT 真机签名格式不动**（空摘要走旧五字段）。**验证**（真 Go 1.26.7）：build/vet OK、`go test ./...` **92→103 例全绿**、gofmt 5 文件零输出、定向 11 例全过（含旧签名带摘要被拒/摘要篡改被拒/DB 错误不豁免/空 nonce 拒绝）。**协议变更通告**：HTTP `/api/ledger/ingest` 签名域已变（见 `docs/P0设备鉴权链修复-H01-H02-H03-2026-12-04.md` §4），真机 cane 接入需按新格式；e2e 22/22 未跑（需真三件套）。**边界**：未碰 mvp/ 下他人未提交文件、未改 specs/、未修 H-04/H-05/H-11/S-10（见 D68 分批）。产出 `docs/P0设备鉴权链修复-H01-H02-H03-2026-12-04.md`。
 
 - **2026-12-04（T8：specs v0.9 §3.4 `clock_trust` 歧义勘误建议稿）**：小玄子（WorkBuddy）完成 T8 拟稿，产出 `docs/勘误建议-specs-v0.9-3.4-clock_trust输入域歧义-2026-12-04.md`。实证核对该歧义的两侧：① specs §3.1 固定头字段顺序为 `version → seq → ts_uptime_ms → ts_utc → clock_trust → len → prev_hash → hash`，`clock_trust` 属于 `version..len` 闭区间；② §3.4 原文 `H( prev_hash ‖ 固定头(version..len) ‖ … ‖ payload ‖ clock_trust )` 末尾再列一次，第三方按字面可实现成双份。逐字段核对两实现口径一致（**均 1 次、末尾不重复**）：bizflow `internal/ledger/ledger.go:56–80` `ComputeRecordHash` 的 `clockTrust` 在 `tsUtc` 与 `recLen` 之间；cane 域 `ledger.go:125–136` `ComputeCaneRecordHash` 与 `cane-sdk/src/lightapp_witness.c:12–14` 的 `trust` 在 `ts` 与 `len` 之间。推荐方案 A＝删末尾重复项、保留结构位置，**纯表述改动、零代码改动、零回归**；方案 B（缩窄固定头范围）因与 §3.1 字段顺序矛盾不推荐。附带观察：§3.4 以「算力归因段 / payload」概括多字段，建议主仓同批明确「段内按结构体字段顺序逐字段写入」。**版本号待主仓裁决**：严格按 CONSTRAINTS §6.1 则 v0.9→v0.10，若认定纯注释澄清则不递增，本仓不预判。**边界**：未改主仓 `specs/`、未改任何 `.go` 源码/测试、未改主仓 README/TASKS；仅新增建议稿 + 回写本文件 §0/§3/§6。T8 状态改为 🟡「拟稿完成，待用户转主仓」，后续走主仓草案 → 三域≥两域对齐 → 升 specs 流程，本仓不主动推进。
 

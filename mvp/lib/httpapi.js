@@ -140,6 +140,19 @@ function createRouter(deps) {
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { order: store.getFlow(o.biz_flow_id), ledger: r.ledger || null } });
       }
+      /* ---------- 入账（外部收支：营业款结转 / 初始资本注入） ---------- */
+      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/account\/([\w-]+)\/credit$/))) {
+        if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
+        const r = store.creditAccount({
+          account_id: m[1], amount_fen: body.amount_fen, client_req_id: body.client_req_id,
+          reason: body.reason || '', device_id: scene.device.id,
+        }, { buildRecord: buildLedgerRecord });
+        if (!r.ok) return json(res, r.code === 'ACCOUNT_NOT_FOUND' ? 404 : 400, { ok: false, code: r.code, msg: r.msg });
+        log('ok', '入账', `${m[1]} +${r.credit.amount_fen} 分（${r.credit.reason || '无原因'}）→ 余额 ${r.balance_fen} 分` +
+          (r.ledger ? ` / 账本 seq=${r.ledger.seq}` : '（幂等命中，未重复入账）'), r.code);
+        onMutate();
+        return json(res, 200, { ok: true, code: r.code, data: r });
+      }
       if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/orders\/([\w-]+)\/refund$/))) {
         const o = store.getFlow(m[1]);
         if (!o) return json(res, 404, { ok: false, code: 'FLOW_NOT_FOUND' });

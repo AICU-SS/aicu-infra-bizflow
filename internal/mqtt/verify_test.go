@@ -119,3 +119,58 @@ func TestVerify_DataNotSigned(t *testing.T) {
 		t.Fatalf("Data 不入签名域，改动不应影响验签：%v", err)
 	}
 }
+
+// signWithDigest 镜像修复后的签名域：旧五字段 + "|rec=" + records 摘要。
+// 独立于实现计算，避免"实现与测试同时错"的自证。
+func signWithDigest(p Payload, digest, secret string) string {
+	raw := strings.Join([]string{p.BizFlowID, p.ClientReqID, p.DeviceID, strconv.FormatInt(p.Ts, 10), p.Nonce}, "")
+	if digest != "" {
+		raw += "|rec=" + digest
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(raw))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// TestVerify_RecordsDigestBinding H-03（P0 三件套之一）：
+// records 摘要进签名域才防"验签只覆盖信封、批量载荷可被中间人替换"。
+func TestVerify_RecordsDigestBinding(t *testing.T) {
+	const digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" // 64 hex
+
+	// ① 带摘要请求 + 旧签名（不含摘要）→ 必须拒
+	p := mkPayload(time.Now().Unix())
+	p.RecordsDigest = digest
+	p.Sign = signOf(p, testSecret)
+	if err := Verify(p, testSecret); err == nil {
+		t.Fatal("H-03: 带摘要请求用旧签名（签名域不含摘要）必须通过失败")
+	}
+
+	// ② 带摘要 + 正确签名 → 通过
+	p.Sign = signWithDigest(p, digest, testSecret)
+	if err := Verify(p, testSecret); err != nil {
+		t.Fatalf("H-03: 含正确摘要签名应通过: %v", err)
+	}
+
+	// ③ 摘要被替换（载荷篡改）→ 必须拒
+	p.RecordsDigest = "b" + digest[1:]
+	if err := Verify(p, testSecret); err == nil {
+		t.Fatal("H-03: 摘要被替换后必须拒签")
+	}
+
+	// ④ 声称无摘要但签名含摘要 → 必须拒（防绕过签名域）
+	p2 := mkPayload(time.Now().Unix())
+	p2.Sign = signWithDigest(p2, digest, testSecret)
+	if err := Verify(p2, testSecret); err == nil {
+		t.Fatal("H-03: 签名含摘要但请求不带摘要字段必须拒")
+	}
+}
+
+// TestVerify_LegacyBackwardCompatible：MQTT 真机签名格式不动——不带摘要的
+// 旧格式签名必须继续通过，否则真机早餐机/手杖全部退回草案外。
+func TestVerify_LegacyBackwardCompatible(t *testing.T) {
+	p := mkPayload(time.Now().Unix())
+	p.Sign = signOf(p, testSecret)
+	if err := Verify(p, testSecret); err != nil {
+		t.Fatalf("旧格式签名必须兼容: %v", err)
+	}
+}

@@ -244,12 +244,25 @@ prev_hash(32B, hex→bytes) ‖ version(1) ‖ seq(4,BE) ‖ ts_uptime_ms(8,BE) 
 | `POST /exits/{id}/close` | 状态机 | 是 | 有已支付流水 → COMPLETED，否则 ABANDONED；签发设备以外返回 `DEVICE_MISMATCH` |
 | `GET /portal/{token}` | — | — | **免签**门户页（HTML），一次性，结束即失效 |
 | `POST /portal/{token}/buy` | `UNIQUE(device_id, client_req_id)` | 是 | 代玩家下单 + 即时结算；`EXIT_CLOSED` / `EXIT_NOT_FOUND` |
+| `POST /portal/{token}/checkout` | `UNIQUE(device_id, client_req_id)`（结账会话） | 是 | **M1**：一次结账多件（`items:[{product_id,qty}]`）→ 建会话 → 入车 → 付款；同 reqid 重放返回 `OK_IDEMPOTENT`；任一件失败即取消回补库存并回 `OUT_OF_STOCK`/`INSUFFICIENT_BALANCE` |
 | `POST /portal/{token}/close`、`GET /portal/{token}/state` | — | 是 / 只读 | 关闭与状态查询 |
+| `POST /checkouts` | `UNIQUE(device_id, client_req_id)` | 是 | **M1** 开结账会话（购物车）；账户须同租户 |
+| `GET /checkouts`、`GET /checkouts/{id}` | — | 只读 | 会话 + 车内条目（`items[]`），金额按快照价重算 |
+| `POST /checkouts/{id}/items` | PK(`checkout_id`,`product_id`) | 是 | **M1** 入车：**当场条件扣库存**，同款 UPSERT 累加 qty；`OUT_OF_STOCK` / `PRODUCT_OFF` |
+| `POST /checkouts/{id}/items/remove` | — | 是 | **M1** 出车：回补库存 |
+| `POST /checkouts/{id}/pay` | 会话 CAS `OPEN→PAID` | 是 | **M1** 一次扣款 + 逐件发道具 + 一条聚合流水（`product_id` 空）+ 一条账本记录；重复付款返回 `OK_IDEMPOTENT` 不二次扣款；跨设备 `DEVICE_MISMATCH` |
+| `POST /checkouts/{id}/cancel` | 状态机 | 是 | **M1** 回补全部库存；`PAID` 会话不可取消（`CHECKOUT_PAID`），重复取消幂等 |
 | `GET /ad/slots` | — | 只读 | 广告位 + 在投活动 + 今日计数 + 结算（按租户过滤） |
-| `POST /ad/events` | `event_id` 主键 + `UNIQUE(client_req_id)` | 是 | 重复返回 `DUPLICATE_EVENT`；非 VIRTUAL 且无 `compliance_ref` 返回 `NOT_PUBLISHABLE` |
+| `GET /ad/campaigns` | — | 只读 | **M1** 本租户活动（含 `budget_fen` / `start_day` / `end_day` / `ad_class`） |
+| `POST /ad/campaigns` | `campaign_id` 主键 | 是 | **M1** 投放写接口：广告位须属本租户且启用（`SLOT_NOT_FOUND`/`SLOT_OFF`）、`pricing` 只能 CPM/CPC、单价正整数、`ad_class` 三档、非 VIRTUAL 无 `compliance_ref` 返回 `COMPLIANCE_MISSING` |
+| `POST /ad/events` | `event_id` 主键 + `UNIQUE(client_req_id)` | 是 | 重复返回 `DUPLICATE_EVENT`；非 VIRTUAL 且无 `compliance_ref` 返回 `NOT_PUBLISHABLE`；**M1** 未到排期 `CAMPAIGN_OFF`、预算打满 `BUDGET_EXHAUSTED`（都不落事件） |
 | `GET /ad/stats` | — | 只读 | `?day=` 默认 UTC 今天，按租户过滤 |
-| `POST /ad/settle` | `UNIQUE(slot_id, day)` | 是 | 覆盖式重算，落 `basis`；广告位不属本租户返回 `NOT_FOUND` |
+| `POST /ad/settle` | `UNIQUE(slot_id, day)` | 是 | 覆盖式重算，落 `basis`；**M1** 可传 `campaign_id` 指定结算活动；结算额按剩余预算封顶并写进 `basis` |
 | `GET /ad/publishable/{campaign_id}` | — | 只读 | 发布闸门判定：`publishable` / `ad_class` / `why`（`COMPLIANCE_MISSING` 等） |
+| `GET /insurance/products` | — | 只读 | **M1** 本租户险种（`rate_bp` / `min_premium_fen` / `coverage_fen`） |
+| `POST /policies` | `UNIQUE(tenant_id, client_req_id)` | 是 | **M1** 投保：保费 = max(最低保费, 标的金额×`rate_bp`/10000)，标的取关联已完成流水；保费**单独一条账本记录**（`txn_result='premium'`） |
+| `GET /policies`、`GET /policies/{id}` | — | 只读 | 保单列表 / 明细（租户不符 404） |
+| `POST /policies/{id}/claim` | 状态机 `ACTIVE→CLAIMED` | 是 | **M1** 理赔受理：只改状态 + 写 `work_order(order_type='insurance_claim')`，**不赔付出账**（M2 运营审核后出账）；重复受理幂等 |
 | `GET /ledger/{device}` | — | 只读 | 锚点 + 记录 |
 | `GET /health`、`GET /meta/schema` | — | 只读 | **免签名**，排障用 |
 
@@ -257,18 +270,19 @@ prev_hash(32B, hex→bytes) ‖ version(1) ‖ seq(4,BE) ‖ ts_uptime_ms(8,BE) 
 
 ## 11. 广告计费契约（假设，可改）
 
-> **草案指引（2026-12-15，部分已落地）**：广告**分级**字段 `ad_class`（VIRTUAL/ALLIANCE/DIRECT）与 `compliance_ref` 闸门**已在 M0 落地**（入库字段 + `NOT_PUBLISHABLE` 拦截 + `GET /ad/publishable/{id}` 查询）；投放预算上限、三方分成、"责任归属随渲染位置走"仍是方案内容，见 `doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md` §7.5–§7.6。
-> 本节公式仍是现行实现（`store.js adSettle`）；分成与预算落地前不属于 CONTROL，不要按它写联调。
+> **草案指引（2026-12-15，M1 已跟进一步）**：广告**分级**（`ad_class` + `compliance_ref` 闸门）在 M0 落地；**预算与排期**在 M1 落地（`budget_fen` / `start_day` / `end_day`，未到窗口 `CAMPAIGN_OFF`、预算打满 `BUDGET_EXHAUSTED`、结算按剩余预算封顶并写进 `basis`）；投放写接口 `POST /ad/campaigns` 亦在 M1。三方分成、"责任归属随渲染位置走"的完整实施仍是方案内容，见 `doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md` §7.5–§7.6。
 
 ```
 CPM: amount = Math.round(impressions * unit_price_fen / 1000)     // 千次曝光价
 CPC: amount = clicks * unit_price_fen                             // 单次点击价
 事件级: CPC 的 click 事件落 billed_fen = unit_price_fen；CPM 的 impression 落 0（结算时才算）
 CPA: cpa_bp 字段预留，本轮不参与任何计算
+预算封顶（M1）: amount = min(amount, max(0, budget_fen - 其他日已结算额))
 ```
 
 `basis` 必须写成能被人手算复核的文本，例如
-`CPM 800 分/千次 × 1249 次曝光 ÷ 1000 = 999 分（四舍五入到分）`。
+`CPM 800 分/千次 × 1249 次曝光 ÷ 1000 = 999 分（四舍五入到分）`；
+被封顶时在同一行后面接 `；预算封顶：已消耗 X / 预算 Y，剩余 Z 分，按剩余结算`。
 
 ## 12. 第二轮 UI 契约
 
@@ -287,3 +301,5 @@ CPA: cpa_bp 字段预留，本轮不参与任何计算
 - 不得把 `demo/game.html` 里前端持钥的写法当成推荐接入方式（真实接入由游戏服务端代签）。
 - 不得把 `/portal/<token>` 的 token 当成"可重复使用的登录态"：一次性、有 TTL、关闭即失效；token 也不落库。
 - 不得在门户页放真实商业广告（`ad_class` 非 VIRTUAL）而又不落 `compliance_ref`；闸门会拦计费，别用绕过闸门的写法"先跑起来"。
+- 不得在客户端算结账金额并信它：金额一律由服务端按 `checkout_item.price_fen` 快照重算；客户端只传 `product_id` + `qty`。
+- 不得把"理赔受理"当成"赔付已出账"：`claim` 只改状态 + 留痕，出账要运营审核（M2）。文档和界面都不许写成"已赔付"。

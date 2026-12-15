@@ -1,9 +1,9 @@
 # BizFlow 游戏接入手册（游戏专用版）
 
-> **版本**：v0.2 · 2026-12-15（M0 出口门户 + 租户隔离 + 广告闸门已落地）
+> **版本**：v0.3 · 2026-12-15（M0 + M1 已落地：出口门户 / 租户隔离 / 广告闸门 / 结账聚合 / 广告投放与预算 / 最小保单）
 > **给谁看**：要把自己的游戏（或游戏里的商城/店铺）接到 BizFlow 当成"收银台"的开发者。
 > **和 `USER-GUIDE.md` 的分工**：那份是**平台侧**运维手册（起服务、跑验证脚本、缺陷开关）；这份是**接入侧**手册（出口怎么开、钱怎么收、账怎么对、票怎么开）。
-> **设计依据**：`doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md`（落地记录见其 §12.1）。
+> **设计依据**：`doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md`（落地记录见其 §12.1 M0、§12.2 M1）。
 
 > ⚠️ **先看这张表，别按不存在的接口写代码**
 >
@@ -14,7 +14,7 @@
 > | 🟡 | 部分能用，但有已知限制 |
 >
 > 本手册对每个接口都标了状态。**🧩 的接口现在调用会 404，属于正常。**
-> M0（出口门户 + 接口级租户隔离 + 广告发布闸门）已落地，对应章节是 §6 与 §8.1。
+> M0（出口门户 / 租户隔离 / 广告发布闸门）与 M1（结账聚合 / 广告投放与预算 / 最小保单）已落地，对应章节是 §6、§7、§8.1、§9.1。
 
 ---
 
@@ -323,50 +323,74 @@ MUD 例（推荐写法，别让玩家看到裸 URL）：
 
 ---
 
-## 7. 保险：卖一份、赔一次（🧩 M1）
+## 7. 保险：卖一份、赔一次（✅ M1 已落地，赔付出账仍 🧩 M2）
 
 ### 7.1 卖
 
-险种由平台下发（`insurance_product`）：费率 `rate_bp`（基点，600 = 6%）、最低保费、保额、封顶倍数。
-
-结账成功后自动投保，也可以玩家在门户自选加保：
+险种由平台下发（`insurance_product`），先查：
 
 ```
-premium  = max(min_premium_fen, round(order_amount × rate_bp ÷ 10000))
-coverage = min(coverage_fen, order_amount × max_multiple)
+GET /api/v1/insurance/products
+→ { "ok": true, "data": { "products": [
+     { "ins_id": "INS-EQUIP-BASIC", "tenant_id": "T1", "name": "装备基础险",
+       "rate_bp": 600, "min_premium_fen": 100, "coverage_fen": 5000, "status": "on" } ] } }
 ```
 
-例：订单 500 分，费率 6% → 保费 30 分，保额 5000 分（10 倍封顶）。
+投保（`biz_flow_id` 可省；带它表示"给某一笔已完成流水投保"，标的金额就是那笔流水金额）：
 
-**保费单独一条账本记录**（`biz_type='premium'`），不要和货款混在一笔。混了就永远对不平。
+```
+POST /api/v1/policies
+{ "ins_id": "INS-EQUIP-BASIC", "account_id": "acc-player-1",
+  "client_req_id": "pol-0001", "biz_flow_id": "BF1797338345231186" }
+→ { "ok": true, "code": "OK", "data": {
+     "policy": { "policy_id": "POL_...", "status": "ACTIVE", "premium_fen": 216, "coverage_fen": 5000 },
+     "premium_fen": 216, "base_fen": 3600, "ledger": { "seq": 3, "hash": "..." } } }
+```
+
+口径（真实实现）：
+
+```
+premium = max(min_premium_fen, round(base_fen × rate_bp ÷ 10000))
+base_fen = 关联流水金额；不带 biz_flow_id 则按 0 算 → 收最低保费
+```
+
+例：标的 3600 分、费率 600bp → 3600×600÷10000 = 216 分；不带流水 → 100 分（最低保费）。
+
+**保费单独一条账本记录**（`txn_result='premium'`），不跟货款混。混了就永远对不平。
+同一 `client_req_id` 重放返回 `OK_IDEMPOTENT` 且**不二次扣费**（`policy UNIQUE(tenant_id, client_req_id)`）。
 
 ### 7.2 赔
 
 ```
 POST /api/v1/policies/{policy_id}/claim
 { "reason": "装备在副本中损毁", "evidence_ref": "combat-log-8821" }
+→ { "ok": true, "code": "OK", "data": { "policy": { "status": "CLAIMED" },
+     "note": "已留痕，赔付待运营审核（M2）" } }
 ```
 
-理赔走 `work_order` 留痕，**不阻断任何主链路**。审核结果由运营侧写回；游戏内可先按规则自动判。
+真实行为：只把保单置 `CLAIMED` + 写一条 `work_order(order_type='insurance_claim')`，**不动钱**。
+所以：**界面和话术都不能写"已赔付"**，最多写"理赔已受理，等待核定"。重复受理返回 `OK_IDEMPOTENT`。
 
-### 7.3 退款联动（必须做）
+### 7.3 退款联动（🧩 M2，别提前承诺）
 
 整单退款时：未理赔的保单置 `VOID` 并退保费（负数保费流水）；已理赔的不退。**不允许"货退了保费还在"。**
+这段还没实现——退款现在只回补余额与库存，不动保单。要对玩家承诺"退款自动退保"，得等 M2。
 
-### 7.4 现在别踩的坑
+### 7.4 现在能承诺什么、不能承诺什么
 
-现有 `InsuranceHook` 是个**空转的幂等壳**（查 `order_type='insurance'` 留痕，但全链路从不写这个类型）。所以今天没有任何保险能力，M1 落地前不要对玩家承诺"买装备送保险"。
+- 能：投保扣费、保单可查（`GET /policies`、`GET /policies/{id}`）、保费独立上链、理赔受理留痕。
+- 不能：赔付到账、退款自动退保、保单转让/续保、保额自动按标的倍数算（现在保额是险种固定值 `coverage_fen`）。
 
 ---
 
-## 8. 广告：投、算、分（🟡 计费+闸门可用 / 🧩 投放写接口与分成未实现）
+## 8. 广告：投、算、分（✅ 投放+计费+预算+闸门 / 🧩 分成与广告档案未实现）
 
 ### 8.1 现状
 
-✅ 已有：`GET /ad/slots`（广告位 + 在投活动 + 今日计数 + 结算，按租户过滤）、`POST /ad/events`（曝光/点击，带发布闸门）、`GET /ad/stats`、`POST /ad/settle`（日结）、`GET /ad/publishable/{campaign_id}`（发布闸门判定）。
-❌ 缺：投放写接口（现在只能改迁移里的种子 SQL）、预算/时段/频次上限、三方分成、广告档案。
+✅ 已有：`GET /ad/slots`（广告位 + 在投活动 + 今日计数 + 结算，按租户过滤）、`GET /ad/campaigns`、**`POST /ad/campaigns`（投放写接口，M1）**、`POST /ad/events`（曝光/点击，带发布闸门 + 排期 + 预算）、`GET /ad/stats`、`POST /ad/settle`（日结，可封顶）、`GET /ad/publishable/{campaign_id}`（发布闸门判定）。
+❌ 缺：三方分成、广告档案（素材/审核记录）、频次上限的配置项（去重口径在游戏侧实现，见 §8.5）。
 
-**发布闸门（M0）**：`ad_campaign.ad_class` 三档 —— `VIRTUAL`（游戏内虚拟，默认，可直接投）、`ALLIANCE`（联盟 SDK）、`DIRECT`（直客真钱）。后两档必须带 `compliance_ref`（法务凭证号），否则 `POST /ad/events` 返回 `NOT_PUBLISHABLE`、**不计费**。
+**发布闸门（M0）**：`ad_campaign.ad_class` 三档 —— `VIRTUAL`（游戏内虚拟，默认，可直接投）、`ALLIANCE`（联盟 SDK）、`DIRECT`（直客真钱）。后两档必须带 `compliance_ref`（法务凭证号）：**建活动时**就拦（`COMPLIANCE_MISSING`），**计费时**也拦（`NOT_PUBLISHABLE`）。
 先查一遍再投：
 
 ```
@@ -375,6 +399,23 @@ GET /api/v1/ad/publishable/cmp-gate-demo
 ```
 
 这让"广告经营权/合规责任"留在广告主与联盟侧，平台只做记账与闸门——责任抽不走，能力可以抽接口。
+
+**投放（写接口，M1）**：
+
+```
+POST /api/v1/ad/campaigns
+{ "campaign_id": "cmp-my-0620", "name": "六月首页横幅", "slot_id": "slot-home-banner",
+  "pricing": "CPM", "unit_price_fen": 800, "budget_fen": 50000,
+  "start_day": "2026-06-20", "end_day": "2026-06-30", "ad_class": "VIRTUAL" }
+→ { "ok": true, "code": "OK", "data": { "campaign": {...}, "spent_fen": 0, "remain_fen": 50000 } }
+```
+
+规则（都是服务端硬校验，前端别自称合规）：
+- 广告位必须属于你的租户且 `status='on'`，否则 `SLOT_NOT_FOUND` / `SLOT_OFF`；
+- `pricing` 只能 `CPM` / `CPC`；`unit_price_fen` 必须是正整数（分）；
+- `budget_fen` 不传或 0 = 不限额；`start_day`/`end_day` 用 `YYYY-MM-DD`（UTC），不传 = 不限；
+- `ad_class` 非 `VIRTUAL` 必须带 `compliance_ref`，否则 `COMPLIANCE_MISSING`；
+- `campaign_id` 不传自动生成；撞 id 返回 `CAMPAIGN_EXISTS`。
 
 ### 8.2 上报事件
 
@@ -387,6 +428,7 @@ POST /api/v1/ad/events
 - **必填**：`event_id`、`client_req_id`、`campaign_id`、`kind`。`slot_id` 由活动反查，不用传。
 - `kind`：`impression` / `click`（除 `click` 外一律按曝光记）。
 - `event_id` 与 `client_req_id` 双唯一：任一重复即返回 `DUPLICATE_EVENT`，**不计费**。
+- **M1 新增两种拒收**：未到投放窗口 → `CAMPAIGN_OFF`；预算已打满 → `BUDGET_EXHAUSTED`。两者都**不落事件**，你的客户端照常渲染就行，别重试打点（越重试越浪费）。
 
 ### 8.3 计费公式（可手算复核）
 
@@ -394,12 +436,15 @@ POST /api/v1/ad/events
 CPM: amount = round(impressions × unit_price_fen ÷ 1000)
 CPC: amount = clicks × unit_price_fen
 CPA: 预留，不结算
+封顶: amount = min(amount, max(0, budget_fen − 其他日已结算额))
 ```
 
-日结 `POST /ad/settle`：按 `(slot_id, UTC 日)` 唯一，**覆盖式重算**（不是累加）。同一天跑十次，结果一样。返回里带一句人话 `basis`：
+日结 `POST /ad/settle`（可带 `campaign_id` 精确指定活动，同广告位多活动时建议必传）：按 `(slot_id, UTC 日)` 唯一，**覆盖式重算**（不是累加）。同一天跑十次，结果一样。返回里带一句人话 `basis`：
 
 ```
 CPM 800 分/千次 × 1000 次曝光 ÷ 1000 = 800 分（四舍五入到分）
+...
+；预算封顶：已消耗 49800 / 预算 50000，剩余 200 分，按剩余结算
 ```
 
 ### 8.4 分成（🧩）
@@ -428,13 +473,43 @@ CPM 800 分/千次 × 1000 次曝光 ÷ 1000 = 800 分（四舍五入到分）
 | 谁在用 | 玩家 | 商户 / 游戏运营 |
 | 何时 | 一次购买 | 每天收工后 |
 | 结果 | 余额减少、道具到账 | 平台把钱分给商户与游戏 |
-| 接口 | `POST /checkouts` + `/pay`（🧩 M1） | `POST /statements` 日结（🧩 M2） |
+| 接口 | `POST /checkouts` + `/pay`（✅ M1） | `POST /statements` 日结（🧩 M2） |
 
-### 9.1 结账（🧩 M1）
+### 9.1 结账（✅ M1 已落地）
 
-购物车 3 件一次付款 → 一次扣款 → 3 条 `biz_flow` → 一条账本链。跨商户**不允许合并**。
+购物车 3 件一次付款 → 一次扣款 → **一条聚合流水**（`product_id` 为空、金额为合计）+ **一条账本记录**；配送道具逐件写 `player_item`。跨商户**不允许合并**。
 
-服务端会重算金额，与前端不符返回 `PRICE_STALE`，此时重新拉目录再下单。
+```
+POST /api/v1/checkouts
+{ "client_req_id": "co-0001", "account_id": "acc-player-1" }
+→ data.checkout = { "checkout_id": "CO_...", "status": "OPEN", "amount_fen": 0, "items": [] }
+
+POST /api/v1/checkouts/{checkout_id}/items
+{ "product_id": "SKU-COFFEE", "qty": 2 }
+→ data.checkout = { "amount_fen": 2400, "items": [{ "product_id": "SKU-COFFEE", "qty": 2, "price_fen": 1200 }] }
+
+POST /api/v1/checkouts/{checkout_id}/pay
+→ { "ok": true, "code": "OK", "data": { "checkout": { "status": "PAID", "amount_fen": 2400 },
+     "biz_flow_id": "BF...", "ledger": { "seq": 1, "hash": "..." } } }
+```
+
+必须知道的四条（都是真实现，不是设计）：
+- **入车即占库存**：`items` 那一刻就条件扣库存，别人买不到；移除（`/items/remove`）或取消（`/cancel`）才回补。所以**别让购物车挂着过夜**——占库不释放会饿死库存。
+- **同款累加**：同一 `product_id` 再加就是 `qty` 累加，不会出现两行同款。
+- **金额一律服务端按快照价重算**：客户端传 `product_id` + `qty` 就行，传价格没用。
+- **付款幂等**：同一会话再调 `/pay` 返回 `OK_IDEMPOTENT`，不二次扣款；已付款的会话不能 `/cancel`（`CHECKOUT_PAID`），要退钱走 `/orders/{id}/refund`。
+
+失败口径：空车 `CHECKOUT_EMPTY`；余额不足 `INSUFFICIENT_BALANCE`（**会话仍 `OPEN`**，可充值后重付）；同租户换设备付款 `DEVICE_MISMATCH`。
+
+门户里也能直接结账（页面已接「加车 + 结账」按钮）：
+
+```
+POST /portal/{token}/checkout
+{ "client_req_id": "EXC-0001",
+  "items": [ { "product_id": "SKU-COFFEE", "qty": 2 }, { "product_id": "SKU-DOUBLE", "qty": 1 } ] }
+```
+
+服务端代玩家建会话 → 入车 → 付款，任一件失败就整单取消并回补库存（返回 `OUT_OF_STOCK` / `INSUFFICIENT_BALANCE`）。同 `client_req_id` 重放返回 `OK_IDEMPOTENT`，不重复扣款。
 
 ### 9.2 结算三列账
 
@@ -524,17 +599,25 @@ POST /api/v1/invoices
 | POST | `/api/v1/exits` | ✅ M0 | 开出口，返回 `token` + `portal_url` |
 | GET | `/api/v1/exits`、`/api/v1/exits/{id}` | ✅ M0 | 出口列表 / 单个出口 + 流水汇总 |
 | POST | `/api/v1/exits/{id}/close` | ✅ M0 | 主动关门（仅签发设备） |
-| GET | `/portal/{token}` | ✅ M0 | 商户门户页（免签，零密钥） |
-| POST | `/portal/{token}/buy` | ✅ M0 | 门户下单 + 即时结算（免签） |
+| GET | `/portal/{token}` | ✅ M0 | 商户门户页（免签，零密钥；M1 起带「加车 + 一键结账」） |
+| POST | `/portal/{token}/buy` | ✅ M0 | 门户单件下单 + 即时结算（免签） |
+| POST | `/portal/{token}/checkout` | ✅ M1 | 门户一次结账多件（免签，任一件失败整体回滚） |
 | POST | `/portal/{token}/close` | ✅ M0 | 门户关闭（免签） |
 | GET | `/portal/{token}/state` | ✅ M0 | 门户状态（免签） |
-| GET | `/portal/{game_slug}` | 🧩 M1 | 出口大厅（本游戏商户目录页） |
-| POST | `/api/v1/checkouts` | 🧩 M1 | 购物车 |
-| POST | `/api/v1/checkouts/{id}/pay` | 🧩 M1 | 结账 |
-| POST | `/api/v1/checkouts/{id}/refund` | 🧩 M1 | 整单退 |
-| POST | `/api/v1/ad/campaigns` | 🧩 M1 | 投放（预算/时段/频次） |
-| GET | `/api/v1/insurance/products` | 🧩 M1 | 险种 |
-| POST | `/api/v1/policies/{id}/claim` | 🧩 M1 | 理赔 |
+| GET | `/portal/{game_slug}` | 🧩 M2 | 出口大厅（本游戏商户目录页） |
+| POST | `/api/v1/checkouts` | ✅ M1 | 开结账会话（购物车） |
+| GET | `/api/v1/checkouts`、`/checkouts/{id}` | ✅ M1 | 会话列表 / 单个会话（含 `items[]`） |
+| POST | `/api/v1/checkouts/{id}/items` | ✅ M1 | 入车（当场条件扣库存，同款累加） |
+| POST | `/api/v1/checkouts/{id}/items/remove` | ✅ M1 | 出车（回补库存） |
+| POST | `/api/v1/checkouts/{id}/pay` | ✅ M1 | 结账（一次扣款 + 一条聚合流水 + 一条账本） |
+| POST | `/api/v1/checkouts/{id}/cancel` | ✅ M1 | 取消会话（回补全部库存） |
+| POST | `/api/v1/checkouts/{id}/refund` | 🧩 M2 | 整单退（现在走 `/orders/{id}/refund`） |
+| GET | `/api/v1/ad/campaigns` | ✅ M1 | 本租户活动（含预算/排期/分级） |
+| POST | `/api/v1/ad/campaigns` | ✅ M1 | 投放（预算 + 排期 + 分级闸门） |
+| GET | `/api/v1/insurance/products` | ✅ M1 | 险种（费率/最低保费/保额） |
+| POST | `/api/v1/policies` | ✅ M1 | 投保（保费按标的算，单独上链） |
+| GET | `/api/v1/policies`、`/policies/{id}` | ✅ M1 | 保单列表 / 明细 |
+| POST | `/api/v1/policies/{id}/claim` | ✅ M1 | 理赔受理（只留痕，**不赔付**） |
 | POST | `/api/v1/statements` | 🧩 M2 | 生成日对账单 |
 | GET | `/api/v1/statements/{id}` | 🧩 M2 | 取对账单 + digest |
 | POST | `/api/v1/invoices` | 🧩 M2 | 开票 |
@@ -565,7 +648,17 @@ POST /api/v1/invoices
 | `EXIT_CLOSED` | 出口已关闭或已过期 | 重新开出口 |
 | `NOT_PUBLISHABLE` | 广告分级缺凭证，拒计费 | 补 `compliance_ref` 或改回 `VIRTUAL` |
 | `ACCOUNT_NOT_FOUND` | 账户不存在或不属于本租户 | 核对 `account_id` |
-| `PRICE_STALE` | 目录价已变（🧩 M1） | 重拉目录再下单 |
+| `CHECKOUT_NOT_FOUND` / `CHECKOUT_CLOSED` | 结账会话不存在 / 已付款或已取消 | 开新会话；已付款的去查 `/orders/{biz_flow_id}` |
+| `CHECKOUT_EMPTY` | 空车付款 | 先 `/items` 入车 |
+| `CHECKOUT_PAID` | 已付款会话想取消 | 走 `/orders/{id}/refund` |
+| `ITEM_NOT_FOUND` | 车里没有这件 | 先查 `GET /checkouts/{id}` 的 `items` |
+| `INSURANCE_NOT_FOUND` / `INSURANCE_OFF` | 险种不存在 / 已停售 | 重查 `/insurance/products` |
+| `POLICY_NOT_FOUND` / `POLICY_NOT_ACTIVE` | 保单不存在 / 状态不允许理赔 | 查 `/policies/{id}`；已 `CLAIMED` 的重复受理返回 `OK_IDEMPOTENT` |
+| `SLOT_NOT_FOUND` / `SLOT_OFF` | 广告位不存在或不属于本租户 / 已停用 | 先 `GET /ad/slots` |
+| `CAMPAIGN_EXISTS` | 活动 id 重复 | 换 `campaign_id` 让服务端生成 |
+| `COMPLIANCE_MISSING` | 非 VIRTUAL 活动没带 `compliance_ref` | 补凭证号，或先做 `VIRTUAL` |
+| `CAMPAIGN_OFF` | 不在投放窗口内 | 到 `start_day` 再投，别重试打点 |
+| `BUDGET_EXHAUSTED` | 预算已用尽 | 追加预算（新建活动）后再说 |
 
 ---
 
@@ -584,13 +677,28 @@ POST /api/v1/invoices
 - [ ] 门户里两次下单，`GET /exits/{id}` 的 `agg.total_fen` 等于两单之和，账本 `seq` 连续（M0 已实现）
 - [ ] 关闭出口后页面显示"已结算关闭"，再下单返回 `EXIT_CLOSED`（M0 已实现）
 - [ ] 无 `compliance_ref` 的 `ALLIANCE` 活动上报事件返回 `NOT_PUBLISHABLE`（M0 已实现）
+- [ ] 非 `VIRTUAL` 活动不带 `compliance_ref` 时，`POST /ad/campaigns` 就返回 `COMPLIANCE_MISSING`（M1 已实现）
+- [ ] 开结账会话入车 2 件，库存立刻减少；移除后回补（M1 已实现）
+- [ ] 一次 `/pay` 只扣一次款，账本只多一条记录，`checkout.status=PAID`（M1 已实现）
+- [ ] 同一会话再 `/pay` 返回 `OK_IDEMPOTENT`，余额不变（M1 已实现）
+- [ ] 预算 1 分的活动，曝光结算打满后再上报返回 `BUDGET_EXHAUSTED`（M1 已实现）
+- [ ] 标的 3600 分 × 600bp = 216 分保费，且账本多一条 `premium` 记录（M1 已实现）
+- [ ] 理赔受理后余额不变（说明没偷着出账），`GET /policies/{id}` 显示 `CLAIMED`（M1 已实现）
+- [ ] 门户页点「加车 → 结账」一次成交多件，页面日志出现 `结账成交 BF... · 合计 ... 分`（M1 已实现）
 
 ---
 
 ## 16. 下一步
 
-M0 已落地（出口门户 + 接口级租户隔离 + 广告闸门），上面标 ✅ 的都是能跑的。剩下按方案 M1 → M2：**购物车聚合（checkout）→ 广告投放写接口与预算 → 保单**，然后**分成 → 对账单 → 发票**。
+M0 与 M1 都已落地（出口门户 + 接口级租户隔离 + 广告闸门 + 结账聚合 + 广告投放/预算/排期 + 最小保单），标 ✅ 的都是能跑的。
 
-M1/M2 的契约在本手册里仍然保留，但标记为 🧩——现在调用会 404，属于正常。
+剩下是 **M2：三方分成 → 对账单（statement）→ 发票（invoice）**，以及这几件与 M1 的接缝：
+- 退款联动退保（现在是"货退了保费还在"，M2 补）；
+- 理赔出账（现在只受理留痕，赔钱要运营审核后出账）；
+- 出口大厅 `/portal/{game_slug}`（现在一次链接只对应一个商户）；
+- 门户商品按商户细分（现在按租户）。
 
-平台侧的操作（起服务、跑四个验证脚本、9 个缺陷开关怎么演示漏洞）看 `USER-GUIDE.md`。
+M2 的契约在本手册里保留、标 🧩——现在调用会 404，属于正常。
+
+自检脚本：`cd mvp && node tools\m1-check.js`（41 条，含结账/投放/预算/保单/门户结账）。
+平台侧的操作（起服务、跑六个验证脚本、9 个缺陷开关怎么演示漏洞）看 `USER-GUIDE.md`。

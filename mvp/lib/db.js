@@ -152,7 +152,7 @@ function schemaReport() {
 /** 清空业务数据（保留表结构、种子、迁移记录）；用于「重置数据」 */
 function resetBusiness(seed = true) {
   return tx((h) => {
-    for (const t of ['orders', 'player_item', 'work_order', 'ledger_record', 'ledger_anchor', 'nonce', 'stat_daily', 'refund', 'ad_event', 'ad_settlement', 'exit_session']) {
+    for (const t of ['orders', 'player_item', 'work_order', 'ledger_record', 'ledger_anchor', 'nonce', 'stat_daily', 'refund', 'ad_event', 'ad_settlement', 'exit_session', 'checkout_item', 'checkout_session', 'policy']) {
       h.exec(`DELETE FROM ${t}`);
     }
     if (seed) {

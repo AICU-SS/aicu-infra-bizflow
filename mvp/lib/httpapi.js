@@ -118,22 +118,24 @@ function livePage(token, ex, merchant, products) {
   const list = products.length
     ? products.map((p) => `<li><div><div class="pt">${esc(p.name)}</div>
         <div class="pd">${esc(p.product_id)} · 库存 ${esc(p.stock)}</div></div>
-        <div style="display:flex;align-items:center;gap:10px">
+        <div style="display:flex;align-items:center;gap:8px">
         <span class="price">${yuan(p.price_fen)} 元</span>
-        <button data-pid="${esc(p.product_id)}">买下</button></div></li>`).join('')
+        <button data-act="add" data-pid="${esc(p.product_id)}" data-price="${Number(p.price_fen)}" data-name="${esc(p.name)}">加车</button>
+        <button class="ghost" data-act="buy" data-pid="${esc(p.product_id)}">买下</button></div></li>`).join('')
     : '<li><span class="pd">本店暂无可售商品（目录为空或全部下架）</span></li>';
   return page(`${merchant.name} · 出口`, `
 <header><h1>${esc(merchant.name)}</h1><p class="sub">${esc(merchant.theme || '')}</p></header>
 <div class="meta"><span>出口 ${esc(ex.exit_id)}</span><span>剩余 <b id="left">--</b> 秒</span></div>
 <ul id="list">${list}</ul>
-<div class="bar"><span class="sum" id="sum">尚未选购</span>
+<div class="bar"><span class="sum" id="sum">车里还没有东西</span>
+<button id="checkout" disabled>结账</button>
 <button class="ghost" id="close">离开出口</button></div>
 <pre class="log" id="log"></pre>
 <script>
 var TOKEN = ${JSON.stringify(token)};
 var P = '/portal/' + encodeURIComponent(TOKEN);
 var EXPIRE = ${Number(ex.exp_at)} * 1000;
-var CART = { total: 0, n: 0 };
+var CART = [];
 function clock() {
   var left = Math.max(0, Math.round((EXPIRE - Date.now()) / 1000));
   document.getElementById('left').textContent = left;
@@ -144,32 +146,65 @@ function logLine(t) {
   var el = document.getElementById('log');
   el.textContent = t + '\\n' + el.textContent;
 }
-function paint() {
-  document.getElementById('sum').textContent = CART.n
-    ? ('已选 ' + CART.n + ' 件 · 合计 ' + (CART.total / 100).toFixed(2) + ' 元')
-    : '尚未选购';
-  var left = document.getElementById('sum');
+function cartSum() {
+  var s = 0;
+  for (var i = 0; i < CART.length; i++) s += CART[i].price_fen * CART[i].qty;
+  return s;
 }
-function reqid() {
-  if (window.crypto && crypto.randomUUID) return 'EXB-' + crypto.randomUUID();
-  return 'EXB-' + Date.now() + '-' + Math.floor(Math.random() * 100000);
+function paint() {
+  var n = 0, s = cartSum();
+  for (var i = 0; i < CART.length; i++) n += CART[i].qty;
+  document.getElementById('sum').textContent = n ? ('车内 ' + n + ' 件 · 合计 ' + (s / 100).toFixed(2) + ' 元') : '车里还没有东西';
+  document.getElementById('checkout').disabled = (n === 0);
+}
+function reqid(p) {
+  if (window.crypto && crypto.randomUUID) return p + '-' + crypto.randomUUID();
+  return p + '-' + Date.now() + '-' + Math.floor(Math.random() * 100000);
+}
+function addToCart(pid, price, name) {
+  for (var i = 0; i < CART.length; i++) {
+    if (CART[i].product_id === pid) { CART[i].qty += 1; paint(); return; }
+  }
+  CART.push({ product_id: pid, qty: 1, price_fen: price, name: name });
+  paint();
 }
 function buy(pid, btn) {
   btn.disabled = true;
   fetch(P + '/buy', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ client_req_id: reqid(), product_id: pid, qty: 1 })
+    body: JSON.stringify({ client_req_id: reqid('EXB'), product_id: pid, qty: 1 })
   }).then(function (r) { return r.json(); }).then(function (j) {
     if (!j.ok) { logLine('失败 ' + j.code + '：' + (j.msg || '')); btn.disabled = false; return; }
-    CART.total += j.data.order.amount_fen; CART.n += 1; paint();
     logLine('成交 ' + j.data.order.biz_flow_id + ' · ' + j.data.order.amount_fen + ' 分 · 账本 seq=' +
       (j.data.ledger ? j.data.ledger.seq : '-'));
+    btn.disabled = false;
   }).catch(function (e) { logLine('网络错误：' + e); btn.disabled = false; });
+}
+function doCheckout() {
+  if (!CART.length) return;
+  var items = [];
+  for (var i = 0; i < CART.length; i++) items.push({ product_id: CART[i].product_id, qty: CART[i].qty });
+  document.getElementById('checkout').disabled = true;
+  fetch(P + '/checkout', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_req_id: reqid('EXC'), items: items })
+  }).then(function (r) { return r.json(); }).then(function (j) {
+    if (!j.ok) { logLine('结账失败 ' + j.code + '：' + (j.msg || '')); paint(); return; }
+    logLine('结账成交 ' + j.data.biz_flow_id + ' · ' + items.length + ' 种 / 合计 ' + j.data.checkout.amount_fen +
+      ' 分 · 一条账本 seq=' + (j.data.ledger ? j.data.ledger.seq : '-'));
+    CART = []; paint(); location.reload();
+  }).catch(function (e) { logLine('网络错误：' + e); paint(); });
 }
 document.getElementById('list').addEventListener('click', function (ev) {
   var b = ev.target.closest('button[data-pid]');
-  if (b) buy(b.getAttribute('data-pid'), b);
+  if (!b) return;
+  if (b.getAttribute('data-act') === 'add') {
+    addToCart(b.getAttribute('data-pid'), Number(b.getAttribute('data-price')), b.getAttribute('data-name'));
+  } else {
+    buy(b.getAttribute('data-pid'), b);
+  }
 });
+document.getElementById('checkout').addEventListener('click', doCheckout);
 document.getElementById('close').addEventListener('click', function () {
   fetch(P + '/close', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
     .then(function (r) { return r.json(); })
@@ -259,7 +294,7 @@ function createRouter(deps) {
       }
       return html(res, 200, livePage(m[1], fresh, merchant || { name: '出口', theme: '' }, store.productList(fresh.tenant_id)));
     }
-    if (req.method === 'POST' && (m = p.match(/^\/portal\/([A-Za-z0-9_.-]+)\/(buy|close|state)$/))) {
+    if (req.method === 'POST' && (m = p.match(/^\/portal\/([A-Za-z0-9_.-]+)\/(buy|close|state|checkout)$/))) {
       const v = verifyExit(m[1]);
       if (!v) return json(res, 404, { ok: false, code: 'EXIT_NOT_FOUND' });
       const t = store.exitExpireIfNeeded(v.ex.exit_id);
@@ -275,6 +310,39 @@ function createRouter(deps) {
         log('ok', '出口', `关闭出口 ${ex.exit_id}：${r.exit.status} / 成交 ${r.agg.count} 笔 / ${r.agg.total_fen} 分`, 'OK');
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { exit: r.exit, agg: r.agg } });
+      }
+      // checkout：一次结账 = 一个结账会话 + 一条账本记录（购物车聚合）
+      if (m[2] === 'checkout') {
+        if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
+        const items = Array.isArray(body.items) ? body.items.filter((x) => x && x.product_id) : [];
+        if (!items.length) return json(res, 400, { ok: false, code: 'CHECKOUT_EMPTY', msg: 'items 至少一件' });
+        const co = store.checkoutCreate({
+          client_req_id: body.client_req_id, device_id: ex.device_id, tenant_id: ex.tenant_id,
+          account_id: ex.player_id, exit_id: ex.exit_id,
+        });
+        if (!co.ok) return json(res, 409, { ok: false, code: co.code, msg: co.msg });
+        const coId = co.checkout.checkout_id;
+        if (co.code === 'OK_IDEMPOTENT' && co.checkout.status === 'PAID') {
+          return json(res, 200, { ok: true, code: 'OK_IDEMPOTENT', data: {
+            checkout: co.checkout, biz_flow_id: co.checkout.biz_flow_id, ledger: null,
+            note: '同一 client_req_id 已结过账，不重复扣款',
+          } });
+        }
+        for (const it of items) {
+          const a = store.checkoutAddItem({ checkout_id: coId, tenant_id: ex.tenant_id, product_id: it.product_id, qty: Math.max(1, Number(it.qty) || 1) });
+          if (!a.ok) {
+            store.checkoutCancel({ checkout_id: coId, tenant_id: ex.tenant_id });
+            return json(res, 409, { ok: false, code: a.code, msg: a.msg });
+          }
+        }
+        const pay = store.checkoutPay({ checkout_id: coId, tenant_id: ex.tenant_id }, { buildRecord: buildLedgerRecord });
+        if (!pay.ok) {
+          store.checkoutCancel({ checkout_id: coId, tenant_id: ex.tenant_id });
+          return json(res, 409, { ok: false, code: pay.code, msg: pay.msg });
+        }
+        log('ok', '出口', `出口 ${ex.exit_id} 结账 ${coId}：${pay.items.length} 种 / ${pay.checkout.amount_fen} 分 / 一条账本 seq=${pay.ledger ? pay.ledger.seq : '-'}`, 'OK');
+        onMutate();
+        return json(res, 200, { ok: true, code: pay.code, data: { checkout: pay.checkout, biz_flow_id: pay.biz_flow_id, ledger: pay.ledger || null } });
       }
       // buy：凭 token 代玩家下单 + 立刻结算（同一进程内两次事务，失败时订单留 pending 可重试）
       if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
@@ -437,7 +505,122 @@ function createRouter(deps) {
         return json(res, 200, { ok: true, code: r.code, data: { order: store.getFlow(o.biz_flow_id), refund_id: r.refund_id, ledger: r.ledger || null } });
       }
 
+      /* ---------- 结账（购物车聚合） ---------- */
+      if (req.method === 'POST' && p === '/api/v1/checkouts') {
+        if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
+        const r = store.checkoutCreate({
+          client_req_id: body.client_req_id, device_id: scene.device.id, tenant_id: tenant,
+          account_id: body.account_id || 'acc-player-1', exit_id: body.exit_id || null,
+        });
+        if (!r.ok) return json(res, r.code === 'ACCOUNT_NOT_FOUND' ? 404 : 409, { ok: false, code: r.code, msg: r.msg });
+        log('ok', '结账', `开结账会话 ${r.checkout.checkout_id}（账户 ${r.checkout.account_id}）`, r.code);
+        onMutate();
+        return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout } });
+      }
+      if (req.method === 'GET' && p === '/api/v1/checkouts') {
+        return json(res, 200, { ok: true, code: 'OK', data: { checkouts: store.checkoutList(tenant, 40) } });
+      }
+      if (req.method === 'GET' && (m = p.match(/^\/api\/v1\/checkouts\/([\w-]+)$/))) {
+        const c = store.checkoutGet(m[1]);
+        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
+        return json(res, 200, { ok: true, code: 'OK', data: { checkout: c } });
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/checkouts\/([\w-]+)\/items\/(remove)$/))) {
+        const c = store.checkoutGet(m[1]);
+        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
+        const r = store.checkoutRemoveItem({ checkout_id: m[1], tenant_id: tenant, product_id: body.product_id });
+        if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
+        onMutate();
+        return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout } });
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/checkouts\/([\w-]+)\/items$/))) {
+        if (!body.product_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'product_id 必填' });
+        const c = store.checkoutGet(m[1]);
+        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
+        const r = store.checkoutAddItem({ checkout_id: m[1], tenant_id: tenant, product_id: body.product_id, qty: body.qty });
+        if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
+        log('ok', '结账', `入车 ${body.product_id}×${body.qty || 1} → ${r.checkout.checkout_id}（库存已占）`, 'OK');
+        onMutate();
+        return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout } });
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/checkouts\/([\w-]+)\/pay$/))) {
+        const c = store.checkoutGet(m[1]);
+        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
+        if (!scene.mode.H05 && c.device_id !== scene.device.id) {
+          return json(res, 403, { ok: false, code: 'DEVICE_MISMATCH', msg: `会话由 ${c.device_id} 创建` });
+        }
+        const r = store.checkoutPay({ checkout_id: m[1], tenant_id: tenant }, { buildRecord: buildLedgerRecord });
+        if (!r.ok) return json(res, r.code === 'INSUFFICIENT_BALANCE' ? 409 : 400, { ok: false, code: r.code, msg: r.msg });
+        if (r.code === 'OK_IDEMPOTENT') {
+          log('info', '结账', `会话 ${m[1]} 已付过款，本次不重复扣款`, r.code);
+          return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout, biz_flow_id: r.biz_flow_id, ledger: null } });
+        }
+        log('ok', '结账', `付款 ${m[1]}：${(r.items || []).length} 种 / 合计 ${r.checkout.amount_fen} 分 / 一条账本 seq=${r.ledger ? r.ledger.seq : '-'}`, 'OK');
+        onMutate();
+        return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout, biz_flow_id: r.biz_flow_id, ledger: r.ledger || null } });
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/checkouts\/([\w-]+)\/cancel$/))) {
+        const c = store.checkoutGet(m[1]);
+        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
+        const r = store.checkoutCancel({ checkout_id: m[1], tenant_id: tenant });
+        if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
+        log('ok', '结账', `取消会话 ${m[1]}（库存已回补）`, r.code);
+        onMutate();
+        return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout } });
+      }
+
+      /* ---------- 保险 ---------- */
+      if (req.method === 'GET' && p === '/api/v1/insurance/products') {
+        return json(res, 200, { ok: true, code: 'OK', data: { products: store.insProductList(tenant) } });
+      }
+      if (req.method === 'POST' && p === '/api/v1/policies') {
+        if (!body.ins_id || !body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'ins_id / client_req_id 必填' });
+        const r = store.policyBuy({
+          ins_id: body.ins_id, account_id: body.account_id || 'acc-player-1', client_req_id: body.client_req_id,
+          biz_flow_id: body.biz_flow_id || null, exit_id: body.exit_id || null,
+          device_id: scene.device.id, tenant_id: tenant,
+        }, { buildRecord: buildLedgerRecord });
+        if (!r.ok) return json(res, r.code === 'INSUFFICIENT_BALANCE' ? 409 : 400, { ok: false, code: r.code, msg: r.msg });
+        log('ok', '保险', `投保 ${r.policy.policy_id}：保费 ${r.premium_fen} 分（标的 ${r.base_fen} 分）/ 账本 seq=${r.ledger ? r.ledger.seq : '-'}`, 'OK');
+        onMutate();
+        return json(res, 200, { ok: true, code: r.code, data: { policy: r.policy, premium_fen: r.premium_fen, base_fen: r.base_fen, ledger: r.ledger || null } });
+      }
+      if (req.method === 'GET' && p === '/api/v1/policies') {
+        return json(res, 200, { ok: true, code: 'OK', data: { policies: store.policyList(tenant, 40) } });
+      }
+      if (req.method === 'GET' && (m = p.match(/^\/api\/v1\/policies\/([\w-]+)$/))) {
+        const po = store.policyGet(m[1]);
+        if (!po || (tenant && po.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'POLICY_NOT_FOUND' });
+        return json(res, 200, { ok: true, code: 'OK', data: { policy: po } });
+      }
+      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/policies\/([\w-]+)\/claim$/))) {
+        const po = store.policyGet(m[1]);
+        if (!po || (tenant && po.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'POLICY_NOT_FOUND' });
+        const r = store.policyClaim({ policy_id: m[1], tenant_id: tenant, reason: body.reason, evidence_ref: body.evidence_ref, device_id: scene.device.id });
+        if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
+        log('warn', '保险', `理赔申请 ${m[1]}：${body.reason || '无原因'}（只留痕，赔付出账需运营审核）`, r.code);
+        onMutate();
+        return json(res, 200, { ok: true, code: r.code, data: { policy: r.policy, note: '已留痕，赔付待运营审核（M2）' } });
+      }
+
       /* ---------- 广告 ---------- */
+      if (req.method === 'POST' && p === '/api/v1/ad/campaigns') {
+        if (!body.slot_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'slot_id 必填' });
+        const r = store.adCampaignCreate({
+          slot_id: body.slot_id, name: body.name, pricing: body.pricing, unit_price_fen: body.unit_price_fen,
+          budget_fen: body.budget_fen, start_day: body.start_day, end_day: body.end_day,
+          ad_class: body.ad_class, compliance_ref: body.compliance_ref,
+          campaign_id: body.campaign_id, tenant_id: tenant,
+        });
+        if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
+        log('ok', '广告', `新建活动 ${r.campaign.campaign_id}（${r.campaign.pricing} ${r.campaign.unit_price_fen} 分 / ${r.campaign.ad_class}` +
+          `${r.campaign.budget_fen ? ' / 预算 ' + r.campaign.budget_fen + ' 分' : ''}）`, 'OK');
+        onMutate();
+        return json(res, 200, { ok: true, code: 'OK', data: r });
+      }
+      if (req.method === 'GET' && p === '/api/v1/ad/campaigns') {
+        return json(res, 200, { ok: true, code: 'OK', data: { campaigns: store.adCampaignList(tenant) } });
+      }
       if (req.method === 'GET' && p === '/api/v1/ad/slots') {
         return json(res, 200, { ok: true, code: 'OK', data: {
           tenant_id: tenant, slots: store.adSlotList(tenant),
@@ -474,7 +657,7 @@ function createRouter(deps) {
       if (req.method === 'POST' && p === '/api/v1/ad/settle') {
         const day = body.day || store.utcDay();
         if (!body.slot_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'slot_id 必填' });
-        const r = store.adSettle(body.slot_id, day, tenant);
+        const r = store.adSettle(body.slot_id, day, tenant, body.campaign_id || null);
         if (!r.ok) return json(res, 400, { ok: false, code: r.code, msg: r.msg });
         log('ok', '广告', `结算 ${body.slot_id} / ${day}：${r.settlement.basis}`, 'OK');
         onMutate();

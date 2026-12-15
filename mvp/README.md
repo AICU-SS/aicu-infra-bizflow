@@ -240,9 +240,10 @@ node tools\restart-check.js     # 15 条：跨进程重启持久化（独立库 
 node tools\concurrency-check.js # 14 条：两个进程共用一库的并发正确性（data/concurrency-check.db，8897/8898）
 node tools\ad-check.js          # 11 条：广告计费可核账（data/ad-check.db，8896）
 node tools\game-cashier-check.js # 26 条：M0 游戏收银（租户隔离 / 出口门户 / 广告闸门，data/game-cashier-check.db，8895）
+node tools\m1-check.js          # 41 条：M1 结账聚合 / 广告投放与预算 / 保险保单 / 门户结账（data/m1-check.db，8894）
 ```
 
-五个脚本都会把完整输出写到 `tools/*.log`，逐条给 expected / actual。
+六个脚本都会把完整输出写到 `tools/*.log`，逐条给 expected / actual。
 最近一次实测汇总（本轮）：
 
 | 脚本 | 结果 | 说明 |
@@ -252,6 +253,7 @@ node tools\game-cashier-check.js # 26 条：M0 游戏收银（租户隔离 / 出
 | `concurrency-check.js` | **PASS 14 / FAIL 0** | 库存 2 抢 8 单只成 2 单；6 次同键投递只 1 单；余额+已结算=初始 |
 | `ad-check.js` | **PASS 11 / FAIL 0** | 1/5/1249/2500 次曝光的结算额与手算逐条一致；重复上报不重复计费 |
 | `game-cashier-check.js` | **PASS 26 / FAIL 0** | 隔离 8 条（T2 看不到/改不了 T1 目录、账户、订单、广告位）；出口门户 13 条（开户/幂等/门户渲染/多笔成交/关闭失效/篡改 token/账本连续）；闸门 5 条（无凭证联盟活动拒计费且不进统计） |
+| `m1-check.js` | **PASS 41 / FAIL 0** | 结账 16 条（入车即占库/同款合并/移除回补/一次付款一条账本/重复付款不二次扣款/已付款不可取消/跨设备拦截/余额不足仍 OPEN）；广告投放 11 条（凭证闸门/pricing/广告位归属/重复 id/排期拦截/预算耗尽拦截/结算封顶）；保险 8 条（最低保费/按标的 600bp/投保幂等/保费独立账本/理赔只留痕不改钱/跨租户不可见）；门户结账 6 条（多件一次成交/重复 reqid 不扣款/空车拒绝/超额失败回补库存） |
 
 > 第一轮基线是 29 条全 PASS，本轮 39 条全 PASS，**没有低于基线**。
 > 实验脚本只用 `/api/v1` 与 WS 调试协议操作真实服务，不做任何 mock。
@@ -264,23 +266,25 @@ node tools\game-cashier-check.js # 26 条：M0 游戏收银（租户隔离 / 出
 |---|---|
 | 买卖盘撮合引擎 | 未实现。`side`/`qty_unit` 只是预留字段，无挂单、无撮合、无成交 |
 | 多租户 / 多游戏数据隔离 | **部分实现（M0）**：接口级按设备租户过滤（目录/账户/订单/广告/结算）。仍未做：数据分区、商户级 RBAC、运营台跨租户视图 |
-| 出口门户（游戏世界走出场景结账） | **已实现（M0）**：`POST /api/v1/exits` 签发一次性 `EX1.*` token → `/portal/<token>` 免签门户 → 门户内购买即时结算并上链；支持库存/幂等/过期/关闭 |
-| 结算与清分（货款清分、平台抽成、三方分成） | 未实现。仅有广告日结 `ad_settlement` |
+| 出口门户（游戏世界走出场景结账） | **已实现（M0/M1）**：`POST /api/v1/exits` 签发一次性 `EX1.*` token → `/portal/<token>` 免签门户 → 逐件「买下」或「加车 + 一键结账」（`POST /portal/<token>/checkout`，一次成交多件、服务端代玩家付款）；支持库存/幂等/过期/关闭 |
+| 结账（购物车聚合） | **已实现（M1）**：`/checkouts` 系列。入车即条件扣库存、同款 UPSERT 合并、移除/取消回补库存；付款一次扣款 + 逐件发道具 + 一条聚合流水 + 一条账本记录（`product_id` 为空的聚合单，直接 `done`） |
+| 结算与清分（货款清分、平台抽成、三方分成） | 未实现。只有广告日结 `ad_settlement`（M1 增预算封顶），无商户清分、无分成 |
 | AppKey + 玩家 token 两层鉴权 | 未实现。只有「设备 + 一把 secret + HMAC」 |
 | SM2 签名验签 | 未实现。只用 HMAC-SHA256 |
 | CPA 成交分成结算 | 未实现。字段预留，无归因、无计算 |
-| 真实保单 / 账务对接 | 未实现。`work_order` 里的「投保」只是留痕文案 |
+| 保单 / 保险 | **最小实现（M1）**：`insurance_product` + `policy`，保费 = max(最低保费, 标的金额×rate_bp/10000)，保费单独一条账本记录（`txn_result='premium'`）；理赔只改状态 + 写 `work_order(order_type='insurance_claim')`，**不赔付出账**（M2 运营审核） |
 | 退款回收已发道具 | 未实现。退款只回补余额与库存，`player_item` 里已发的道具**不回收**（本轮定义为已知简化） |
 | 按设备/账户列订单的公开接口 | 未实现。`GET /orders/{id}` 只能按单号取；页面上「我的订单」是前端内存记录 |
-| 商品/广告位的写接口（上架、改价、投放配置） | 未实现。全部靠迁移种子（`003_seed.sql` / `004_*` / `005_*`），改配置要改 SQL 或直接改库 |
-| 广告分级 / 发布闸门 | **部分实现（M0）**：`ad_class`＝VIRTUAL/ALLIANCE/DIRECT；非 VIRTUAL 必须带 `compliance_ref`，否则拒计费（`NOT_PUBLISHABLE`）。无分成、无广告档案、无审批流 |
+| 商品/广告位的写接口（上架、改价、投放配置） | **广告投放已实现（M1）**：`POST /api/v1/ad/campaigns`（广告位归属/启用、pricing 只能 CPM/CPC、单价正整数、预算与排期、`ad_class` 闸门）。商品上架/改价仍靠迁移种子 |
+| 广告预算与排期刚性 | **已实现（M1）**：`ad_campaign.budget_fen/start_day/end_day`；未到窗口 `CAMPAIGN_OFF`、预算打满 `BUDGET_EXHAUSTED` 不记事件、结算按剩余预算封顶并在 `basis` 注明 |
+| 广告分级 / 发布闸门 | **部分实现（M0/M1）**：`ad_class`＝VIRTUAL/ALLIANCE/DIRECT；非 VIRTUAL 必须带 `compliance_ref`，否则建不了活动（`COMPLIANCE_MISSING`）也拒计费（`NOT_PUBLISHABLE`）。无分成、无广告档案、无审批流 |
 | 日结/对账批处理、报表导出 | 未实现。只有 `/ad/stats` 与 `stat_daily` 的即时口径 |
 | 限流、重试退避、备份/恢复 | 未实现 |
 | 并发写下的自动重试 | 未实现（服务端如实返回 `ANCHOR_CONFLICT`/`STEP_CONFLICT`，由调用方决定是否重试） |
 | 金额单位 | 只有「分」。没有多币种、没有汇率 |
 
 > 上表里与"游戏收银"相关的几项**已有方案设计与 M0–M2 分期**，见 `doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md`；接入侧看 `USER-GUIDE-游戏专用版.md`。
-> **实现状态以本表为准**：标「已实现（M0）」的只有最小闭环（出口门户 + 接口级租户隔离 + 广告闸门）；方案里的 checkout 聚合、保单、清分、对账单、发票仍是纸面。
+> **实现状态以本表为准**：标「已实现（M0/M1）」的有最小闭环（出口门户 + 结账聚合 + 广告投放/预算/闸门 + 最小保单）；方案里的清分、对账单、发票、理赔出账仍是纸面。
 
 ---
 

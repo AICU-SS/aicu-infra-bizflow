@@ -274,6 +274,7 @@ node tools\m1-check.js          # 47 条：M1/M1.5 结账聚合 / 广告投放�
 | CPA 成交分成结算 | 未实现。字段预留，无归因、无计算 |
 | 保单 / 保险 | **最小实现（M1）**：`insurance_product` + `policy`，保费 = max(最低保费, 标的金额×rate_bp/10000)，保费单独一条账本记录（`txn_result='premium'`）；理赔只改状态 + 写 `work_order(order_type='insurance_claim')` + 登记外发，**不赔付出账** |
 | 理赔出账 / 退款退保（外域动作） | **占位（M1.5）**：`insurance_outbox` + `lib/insurance-adapter.js`。`CLAIM_SETTLE`（金额＝保额上限，标注未出账）与 `VOID_ON_REFUND`（金额＝应退保费）只登记为 `PENDING`；默认 `stub-local` 适配器 `handled=false`，换实现用 `BIZFLOW_INSURANCE_ADAPTER` 指外部模块。**本系统不改保单终态、不退保费、不出赔款** |
+| 离线收款 / 无网收费（三层分级） | **未实现（M3 契约）**：方案 §14 定了 `offline_policy` / `offline_voucher` / `offline_batch` + `POST /offline/batches` 三段回执 + `acquirer-adapter` 占位，`instrument` 三层为 `ECNY_HW`（数币双离线）/`TRANSIT_CARD`（交通卡）/`ETC`（后付费），现金与凭证为 `CASH`/`VOUCHER`；储蓄卡 `DEBIT_CARD`、二维码 `QR_*`、在线支付 `ONLINE_PSP` 只留枚举返回 `NOT_ENABLED`。判据与先例见 `aicu-ss/knowledge/G-行业参考与竞品地图/G13` |
 | 退款回收已发道具 | 未实现。退款只回补余额与库存，`player_item` 里已发的道具**不回收**（本轮定义为已知简化） |
 | 按设备/账户列订单的公开接口 | 未实现。`GET /orders/{id}` 只能按单号取；页面上「我的订单」是前端内存记录 |
 | 商品/广告位的写接口（上架、改价、投放配置） | **广告投放已实现（M1）**：`POST /api/v1/ad/campaigns`（广告位归属/启用、pricing 只能 CPM/CPC、单价正整数、预算与排期、`ad_class` 闸门）。商品上架/改价仍靠迁移种子 |
@@ -285,7 +286,7 @@ node tools\m1-check.js          # 47 条：M1/M1.5 结账聚合 / 广告投放�
 | 金额单位 | 只有「分」。没有多币种、没有汇率 |
 
 > 上表里与"游戏收银"相关的几项**已有方案设计与 M0–M2 分期**，见 `doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md`；接入侧看 `USER-GUIDE-游戏专用版.md`。
-> **实现状态以本表为准**：标「已实现（M0/M1/M1.5）」的有最小闭环（出口门户 + 结账聚合 + 广告投放/预算/闸门 + 最小保单 + 理赔/退保外发占位）；方案里的清分、对账单、发票仍是纸面，理赔出账与退款退保的真实执行在外部系统。
+> **实现状态以本表为准**：标「已实现（M0/M1/M1.5）」的有最小闭环（出口门户 + 结账聚合 + 广告投放/预算/闸门 + 最小保单 + 理赔/退保外发占位）；方案里的清分、对账单、发票仍是纸面，理赔出账与退款退保的真实执行在外部系统；**离线收款（M3）只有契约，代码未开工**，见方案 §14。
 
 ---
 

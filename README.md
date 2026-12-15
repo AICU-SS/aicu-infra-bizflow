@@ -17,18 +17,33 @@
 
 **物理层盲点：本仓没有（云端无硬件）。**
 
-**判决层盲点：**
+### 项目专题（BZ-bizflow-server · 8 份教案）
+
+| 文件 | 卡在哪 | knowledge/I-项目专题/BZ-bizflow-server |
+|---|---|---|
+| `internal/id/snowflake.go` | 雪花 ID 时钟回拨怎么处理？ | [BZ-ID01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-ID01-雪花算法与时钟回拨.md) |
+| `internal/handler/reconcile.go` + `service/mqtt.go` | HMAC 签名怎么防重放？nonce 怎么设计？Redis 挂了怎么办？ | [BZ-SEC01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-SEC01-HMAC与重放攻击防护.md) |
+| `cmd/e2e` 重发相同 client_req_id | 幂等键为什么要双层（client_req_id + nonce）？ | [BZ-IDEM01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-IDEM01-幂等性与双层幂等键.md) |
+| `service/mqtt.go` | MQTT at-least-once 投递 → 怎么消重？confirm/status/abnormal 三 topic 怎么分工？ | [BZ-MQTT01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-MQTT01-MQTT服务质量与重复投递.md) |
+| `service/hook.go` + `service/cashier.go` | `work_order` 钩子链为什么"旁路不阻断主链路"？ | [BZ-HOOK01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-HOOK01-主链路与旁路钩子的边界.md) |
+| `service/hook.go` statHook | `stat_summary_tenant`（当前态）+ `trace_flow`（时点快照）为什么拆两张表？ | [BZ-TEMP01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-TEMP01-时点快照与当前态的双表拆分.md) |
+| `middleware/tenant.go` + `router/router.go` | tenant_set 为什么在 service 层读、middleware 层只是注入？ | [BZ-TENANT01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-TENANT01-多租户隔离与RBAC.md) |
+| `service/ledger_repo.go` + `ledger_ingest.go` | 断链异常工单为什么要**独立事务**补写（不能跟主事务一起回滚）？ | [BZ-TXN01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-TXN01-数据库事务与隔离级别.md) |
+
+### 判决层盲点（通用控制理论）
 
 | 文件 | 卡在哪 | knowledge/ |
 |---|---|---|
 | `mvp/` 里的交易判决逻辑 | 为什么一笔交易是一个 Spike 事件？ | `D05-事件驱动仿真与Spike` |
 
-**认知层盲点：**
+### 认知层盲点（通用愿景/方法论）
 
 | 文件 | 卡在哪 | knowledge/ |
 |---|---|---|
-| 云端对账、多源聚合 | 聚合怎么保证不回写底层封印？采信链怎么搭？ | `F20-从原始采样到采信链的读法` + `H10-中立网关的双接口与责任切割` + `H06-事件分级与升级链` |
-| 和 cane-sdk / 载具域对接 | 不同域的事件怎么统一分级？ | `H04-金融通道与调度通道的域隔离` + `G12-双离线支付的成立条件` |
+| 云端对账、多源聚合 | 聚合怎么保证不回写底层封印？采信链怎么搭？ | `F20-从原始采样到采信链的读法` + `F21-物理事实就地封印机制` |
+| 和 cane-sdk / 载具域对接 | 不同域的事件怎么统一分级？ | `H10-中立网关的双接口与责任切割` + `H06-事件分级与升级链` |
+| 断网重连对账逻辑 | 云端对账不能影响设备端判决层——钉核纪律怎么执行？ | `D14-快慢系统解耦与钉核纪律` |
+| 支付域不同实现怎么隔离（cane NFC vs bizflow 云端） | 不同域的支付流水怎么路由？ | `H04-金融通道与调度通道的域隔离` + `G12-双离线支付的成立条件` |
 
 ---
 
@@ -43,13 +58,16 @@
 
 | 你的代码动作 | 查什么 | 规约类型 |
 |---|---|---|
-| 改 Go 后端内部逻辑 | `internal/` 代码注释（规约内嵌） | 🏷️ 参考 |
-| 改 HTTP API / 状态机 | `mvp/doc/协议与UI契约.md` | ⛔ CONTROL |
-| 改数据库 schema | `mvp/migrations/*.sql` + `mvp/README.md` | ⛔ CONTROL |
-| 修 bug / 加测试 | `mvp/验证记录.md` | 🏷️ 参考 |
+| 改 Go 后端内部逻辑 | `internal/` 代码注释（规约内嵌）+ `doc/🔵-base/勘误建议-specs-v0.9-3.4-clock_trust输入域歧义-2026-12-04.md`（clock_trust 字段位宽） | 🏷️ 参考 |
+| 改 HTTP API / 状态机 / 鉴权链 | `mvp/doc/协议与UI契约.md` + `doc/🟠-business/P0设备鉴权链修复-H01-H02-H03-2026-12-04.md` | ⛔ CONTROL |
+| 改数据库 schema | `mvp/migrations/*.sql` + `deploy/init.sql` + `mvp/README.md` | ⛔ CONTROL |
+| 改账本哈希字节布局 | Go: `internal/ledger/ledger.go`；Node: `mvp/lib/ledger-hash.js`；Python: `tools/t7_verify.py`（**三种语言同一份字节对拍参考**）+ `doc/🟣-聚合层/D67-云边感知可信通道-语义层与虚拟bus设计.md` + cane 仓 `fw/firmware/sseed/lightapp_witness.c` | ⛔ **必须三语言对拍一致**（T7 断裂点 #1） |
+| 改 Go 传输层（PG/Redis/MQTT） | `configs/config.yaml` + `deploy/docker-compose.yml` + `doc/🟠-business/P0设备鉴权链修复-H01-H02-H03-2026-12-04.md` | 🏷️ 参考（bizflow 是参考实现） |
+| 修 bug / 加测试 | Go: `go test ./...`（92 例全绿）；Node: `node mvp/tools/ledger-hash-test.js`（22 例全绿）；mvp 其他: `node mvp/tools/experiment.js` / `restart-check.js` / `concurrency-check.js` / `ad-check.js`（79 断言）+ `mvp/验证记录.md` | 🏷️ 参考 |
+| 改对账举证口（Proof 包） | `doc/🟠-business/第二阶段轻量见证-云端哈希链校验与对账举证口协议草案.md` + `internal/service/reconcile.go` | ⛔ CONTROL（第二阶段规约） |
 | 改 `specs/aicu_witness_record.h` 相关 | 主仓修宪流程 | ⛔ **必须走主仓** |
 
-> **本仓无独立 doc 仓**。规约分布在自身 `mvp/` 和代码注释里——因为它本身就是参考实现，不约束其他仓。
+> **本仓无独立 doc 仓**。规约分布在自身 `doc/`（🔵🟠🟣 三层 + archive/）、`mvp/`、代码注释、以及主仓 `aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/`（8 份反向建库教案）里。bizflow 是**参考实现**，不约束其他仓——但账本哈希字节布局必须跟 cane 设备侧 `lightapp_witness.c` 一致（T7 断裂点 #1）。
 
 
 ## 在 AICU-SS 组织中的位置

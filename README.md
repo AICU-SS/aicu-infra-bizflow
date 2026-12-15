@@ -119,7 +119,17 @@ Go 后端已显式分三层，**纯逻辑层本地零依赖可跑**：
 - `go test ./... -count=1` — **92 例全绿**（零外部依赖）
 - `node mvp/tools/ledger-hash-test.js` — **22 例全绿**，Go↔Node 固定黄金向量逐字节一致
 
-**Node.js mvp 账本翻译**：`mvp/lib/ledger-hash.js` 1:1 翻译 `internal/ledger/ledger.go` 全部纯函数（computeRecordHash / computeCaneRecordHash / verifyContinuity / genesisHash / caneGenesisHash），零 npm 依赖。
+**Node.js mvp 账本翻译**（方案 B 两轮共 5 模块，全部零 npm 依赖，314 例全绿）：
+
+| 模块 | Node.js | Go 源 | 测试 | 说明 |
+|---|---|---|---|---|
+| 账本哈希（bizflow + cane 双轨） | `mvp/lib/ledger-hash.js` | `internal/ledger/ledger.go` | 22 PASS | computeRecordHash / computeCaneRecordHash / verifyContinuity / genesisHash / caneGenesisHash |
+| Cane payload 解析 + 封套映射 | `mvp/lib/cane-parser.js` | `service/ledger_ingest.go:136-222` | 65 PASS | 16B cane_txn_t 解码 → bizflow 封套；clock_trust 宽域守卫；3 个 mapper |
+| MQTT HMAC 验签 + RecordsDigest | `mvp/lib/hmac-verify.js` | `internal/mqtt/verify.go` | 32 PASS | HMAC-SHA256 五字段签名 + H-03 RecordsDigest（JSON 键字典序对齐 Go） |
+| 状态机跃迁 + 幂等判定 | `mvp/lib/state-machine.js` | `service/state_machine.go` + `cashier.go:134-191` | 31 PASS | canTransition / nextSteps / alreadyReached（防重投幂等空操作）/ stepToStatus |
+| 对账三态判定 + Proof 构造 | `mvp/lib/reconcile-verdict.js` | `service/reconcile.go:L111-175` | 72 PASS | buildProof（断链检测 + stale + clockTrustBreak）+ decideVerdict 六 case（CONFIRMED/ABSENT/PENDING 优先级严格对齐 T4） |
+
+**未解耦**（~500 行需 DB 事务，留在 Go 传输层）：CashierEngine.InitFlow（ON CONFLICT DO NOTHING + 事务）、AdvanceStep CAS 更新、hookChain goroutine + panic recover、MQTT 消费订阅层、对账 Query 的 DB 查询（定位 rec/chain/anchor/key）。
 
 ## 已知差距（对照 AICU 见证链架构）
 

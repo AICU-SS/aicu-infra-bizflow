@@ -86,6 +86,23 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
 
 > **接管说明（2026-10-21）**：本仓开发由小玄子（WorkBuddy）接手（用户指派）。接管后 T4–T13 设计/编码/测试/联调文档**已归档**至 [`doc/archive/takeover-T4-T13-2026-10-19-23/`](doc/archive/takeover-T4-T13-2026-10-19-23/)，其中 [接管后开发计划](doc/archive/takeover-T4-T13-2026-10-19-23/BizFlow-接管后开发计划-2026-10-21.md) 为进度核查依据，当前任务状态唯一来源为 [TASKS.md](TASKS.md)。
 
+## Go 后端分层（方案 B 解耦 · 2026-12-15 验证）
+
+Go 后端已显式分三层，**纯逻辑层本地零依赖可跑**：
+
+| 层 | 包 | 依赖 | 测试 | 说明 |
+|---|---|---|---|---|
+| **纯逻辑层** | `internal/ledger/` `internal/id/` `internal/mqtt/` `internal/router/` `internal/middleware/` | 零 | 44 例全绿 | 账本哈希（cane 双轨）/ 雪花 ID / HMAC 验签 / 路由注册 / JWT+tenant 守卫 |
+| **业务逻辑层** | `internal/service/` `internal/handler/` `internal/config/` | 接口 mock（零真 DB） | 48 例全绿 | 账本摄入、对账举证口、状态机、收银引擎、钩子链；构造函数注入 `*gorm.DB` 但内部全走 `LedgerStore` / `FlowStore` / `statStore` 接口 |
+| **传输层** | `internal/db/` `internal/store/` `internal/engine/` `cmd/server` `cmd/e2e` | PG / Redis / EMQX | 无单测 | GORM 连接 / MQTT 订阅 / HTTP server / 端到端联调 |
+
+**本地跑**（Windows，已实测）：
+- `go build ./...` — 零报错
+- `go test ./... -count=1` — **92 例全绿**（零外部依赖）
+- `node mvp/tools/ledger-hash-test.js` — **22 例全绿**，Go↔Node 固定黄金向量逐字节一致
+
+**Node.js mvp 账本翻译**：`mvp/lib/ledger-hash.js` 1:1 翻译 `internal/ledger/ledger.go` 全部纯函数（computeRecordHash / computeCaneRecordHash / verifyContinuity / genesisHash / caneGenesisHash），零 npm 依赖。
+
 ## 已知差距（对照 AICU 见证链架构）
 
 1. **cane 设备记录摄入协议（已对齐·路线 A）**：cane 设备侧哈希输入域（`lightapp_witness.c`：无 version/ts_utc/归因段、trust 4B、genesis 固定标签、payload 16B 定长）与 bizflow 云端重算域（`internal/ledger`：含 version/ts_utc/归因段、trust 1B、genesis=设备 ID、payload 业务字段）不一致 → 原状 cane 真机记录摄入必判断链。T7 已按**路线 A**实现：云端复现 cane 输入域（`ComputeCaneRecordHash`/`CaneGenesisHash`），ingest 验自洽改用 cane 域、锚点播种 cane genesis，落库时按 `cane_txn_t` 映射业务字段（`biz_flow_id=设备ID-seq`）；新增单测 6 例全绿。**T10-A3 修复（2026-10-23）**：ingest wire 字段 `clock_trust` 升宽 `uint32`（取两域之宽），cane 域重算直接消费 4B 值，封套 1B 投影前显式守卫（>255 拒载 + 留痕，不静默截断）。**不私改 cane/specs**；路线 B（cane 升 specs 完整封套）留作终态归一，待用户许可。详见 [T7 设计](doc/archive/takeover-T4-T13-2026-10-19-23/T7-cane-bizflow摄入协议对齐.md)；

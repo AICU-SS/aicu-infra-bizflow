@@ -321,6 +321,40 @@ function stop() { if (child) { try { execSync(`taskkill /PID ${child.pid} /T /F`
   const alienPol = await req('DEV-B1', 'GET', `/api/v1/policies/${p2.data.policy.policy_id}`);
   check('C8', '别家保单按不存在处理', 'POLICY_NOT_FOUND', alienPol.code, alienPol.code === 'POLICY_NOT_FOUND');
 
+  /* 理赔出账 / 退款退保：本系统只登记外发，适配器默认占位 */
+  const adp = await req('DEV-A1', 'GET', '/api/v1/insurance/adapter');
+  const adCap = (adp.data && adp.data.capabilities) || {};
+  check('C9', '适配器默认占位，两项能力都不外发', 'mode=placeholder / settleClaim=false / voidOnRefund=false',
+    `${adp.data ? adp.data.mode : '-'} / ${adCap.settleClaim} / ${adCap.voidOnRefund}`,
+    adp.ok && adp.data.mode === 'placeholder' && adCap.settleClaim === false && adCap.voidOnRefund === false);
+
+  const ob1 = await req('DEV-A1', 'GET', '/api/v1/insurance/outbox');
+  const claimRows = (ob1.data ? ob1.data.outbox : []).filter((x) => x.kind === 'CLAIM_SETTLE');
+  check('C10', '理赔登记一条 CLAIM_SETTLE 外发（PENDING）', `1 条 / PENDING`,
+    `${claimRows.length} 条 / ${claimRows.length ? claimRows[0].status : '-'}`,
+    claimRows.length === 1 && claimRows[0].status === 'PENDING');
+  check('C11', '外发金额＝保额上限（申请额，非已赔付）', '5000 分',
+    `${claimRows.length ? claimRows[0].amount_fen : '-'} 分`,
+    claimRows.length === 1 && claimRows[0].amount_fen === 5000);
+  check('C12', '外发未标 SENT、无外部回执（钱没出去）', 'adaptor 为 null 或非 SENT',
+    `status=${claimRows.length ? claimRows[0].status : '-'} / external_ref=${claimRows.length ? claimRows[0].external_ref : '-'}`,
+    claimRows.length === 1 && claimRows[0].status !== 'SENT' && !claimRows[0].external_ref);
+
+  // 退款联动退保：先造一笔带保单的已完成流水，再整单退款
+  const rfOrd = await req('DEV-A1', 'POST', '/api/v1/orders', { client_req_id: 'M1-RF-ORD-1', product_id: 'SKU-BREAD', qty: 1, account_id: 'acc-player-1' });
+  const rfFlow = rfOrd.data.order.biz_flow_id;
+  await req('DEV-A1', 'POST', `/api/v1/orders/${rfFlow}/pay`);
+  const rfPol = await req('DEV-A1', 'POST', '/api/v1/policies', { ins_id: 'INS-EQUIP-BASIC', account_id: 'acc-player-1', client_req_id: 'M1-RF-POL-1', biz_flow_id: rfFlow });
+  const rf = await req('DEV-A1', 'POST', `/api/v1/orders/${rfFlow}/refund`, { client_req_id: 'M1-RF-1', reason: '测试退保联动' });
+  const vr = (rf.data && rf.data.void_on_refund) || [];
+  check('C13', '整单退款登记 VOID_ON_REFUND（占位：PENDING、未由本系统退保）', '1 条 / PENDING / handled=false',
+    `${vr.length} 条 / ${vr.length ? vr[0].status : '-'} / ${vr.length ? vr[0].handled : '-'}`,
+    rf.ok && vr.length === 1 && vr[0].status === 'PENDING' && vr[0].handled === false);
+  const polAfter = await req('DEV-A1', 'GET', `/api/v1/policies/${rfPol.data.policy.policy_id}`);
+  check('C14', '保单不接受退款自动作废（状态仍 ACTIVE，交给外部系统）', 'ACTIVE',
+    `${polAfter.data ? polAfter.data.policy.status : '-'}`,
+    polAfter.ok && polAfter.data.policy.status === 'ACTIVE');
+
   /* ================= D 门户结账 ================= */
   out('\n[D] 门户结账：凭 token 一次成交多件');
   const ex = await req('DEV-GAME', 'POST', '/api/v1/exits', { merchant_id: 'MER-BLACKSMITH', player_id: 'acc-player-1', client_req_id: 'EX-M1-1', ttl_s: 300 });

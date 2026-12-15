@@ -262,7 +262,10 @@ prev_hash(32B, hex→bytes) ‖ version(1) ‖ seq(4,BE) ‖ ts_uptime_ms(8,BE) 
 | `GET /insurance/products` | — | 只读 | **M1** 本租户险种（`rate_bp` / `min_premium_fen` / `coverage_fen`） |
 | `POST /policies` | `UNIQUE(tenant_id, client_req_id)` | 是 | **M1** 投保：保费 = max(最低保费, 标的金额×`rate_bp`/10000)，标的取关联已完成流水；保费**单独一条账本记录**（`txn_result='premium'`） |
 | `GET /policies`、`GET /policies/{id}` | — | 只读 | 保单列表 / 明细（租户不符 404） |
-| `POST /policies/{id}/claim` | 状态机 `ACTIVE→CLAIMED` | 是 | **M1** 理赔受理：只改状态 + 写 `work_order(order_type='insurance_claim')`，**不赔付出账**（M2 运营审核后出账）；重复受理幂等 |
+| `POST /policies/{id}/claim` | 状态机 `ACTIVE→CLAIMED` | 是 | **M1** 理赔受理：只改状态 + 写 `work_order(order_type='insurance_claim')` + **M1.5** 登记 `insurance_outbox(CLAIM_SETTLE)`，**不赔付出账**；响应带 `outbox_id` 与 `claim_settlement{adapter,mode,handled,status,note}`；重复受理幂等且返回同一 `outbox_id` |
+| `GET /insurance/adapter` | — | 只读 | **M1.5** 当前保险适配器自述：`name` / `mode`（`placeholder` / `external` / `external-broken`）/ `capabilities{settleClaim,voidOnRefund}` |
+| `GET /insurance/outbox` | — | 只读 | **M1.5** 本租户外发队列（`kind` ∈ `CLAIM_SETTLE`/`VOID_ON_REFUND`，`status` ∈ `PENDING`/`SENT`/`FAILED`，无终态） |
+| `POST /orders/{id}/refund`（补充） | 见上 | 是 | **M1.5** 退款响应增 `void_on_refund[]`（每张 `ACTIVE` 保单一条）；**保单状态保持不变**，本系统不作废、不退保费 |
 | `GET /ledger/{device}` | — | 只读 | 锚点 + 记录 |
 | `GET /health`、`GET /meta/schema` | — | 只读 | **免签名**，排障用 |
 
@@ -302,4 +305,6 @@ CPA: cpa_bp 字段预留，本轮不参与任何计算
 - 不得把 `/portal/<token>` 的 token 当成"可重复使用的登录态"：一次性、有 TTL、关闭即失效；token 也不落库。
 - 不得在门户页放真实商业广告（`ad_class` 非 VIRTUAL）而又不落 `compliance_ref`；闸门会拦计费，别用绕过闸门的写法"先跑起来"。
 - 不得在客户端算结账金额并信它：金额一律由服务端按 `checkout_item.price_fen` 快照重算；客户端只传 `product_id` + `qty`。
-- 不得把"理赔受理"当成"赔付已出账"：`claim` 只改状态 + 留痕，出账要运营审核（M2）。文档和界面都不许写成"已赔付"。
+- 不得把"理赔受理"当成"赔付已出账"：`claim` 只改状态 + 留痕 + 登记外发，**默认 `handled=false`**；真实出账在外部系统，本系统无权宣布结果。
+- 不得把 `insurance_outbox` 的 `PENDING` 当成"已退保/已赔付"：它只是"请求已排队"；也不得给这张表造 `SETTLED` 之类终态。
+- 不得在退款里偷偷把保单置 `VOID` 或退保费：退款只回补余额与库存，退保由外部系统决定（`VOID_ON_REFUND` 只是通知）。

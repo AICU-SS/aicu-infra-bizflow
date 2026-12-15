@@ -60,7 +60,7 @@
 |---|---|---|
 | 改 Go 后端内部逻辑 | `internal/` 代码注释（规约内嵌）+ `doc/🔵-base/勘误建议-specs-v0.9-3.4-clock_trust输入域歧义-2026-12-04.md`（clock_trust 字段位宽） | 🏷️ 参考 |
 | 改 HTTP API / 状态机 / 鉴权链 | `mvp/doc/协议与UI契约.md` + `doc/🟠-business/P0设备鉴权链修复-H01-H02-H03-2026-12-04.md` | ⛔ CONTROL |
-| 改广告（**分级/投放/分成**）、出口/门户、商户/保单、清分/对账单/发票 | `doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md`（M0 已落地：出口门户 / 接口级租户隔离 / `ad_class` 闸门；M1 已落地：结账聚合 / 广告投放与预算排期 / 最小保单；M2 仍是草案：分成/对账单/发票/理赔出账）+ `mvp/docs/协议与UI契约.md` §10/§11（现行接口与计费口径）+ `aicu-ss/knowledge/K-游戏化/prototype/mvp对接方案.md`（已有接入口径：网关代签/钱包边界/广告去重） + `knowledge/H-架构与组织/H10`（责任切割）+ `knowledge/G-行业参考与竞品地图/G06`（二清判定） | 🏷️ 参考（M0/M1 部分可作 CONTROL 参考，M2 落地后再升） |
+| 改广告（**分级/投放/分成**）、出口/门户、商户/保单、清分/对账单/发票 | `doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md`（M0 已落地：出口门户 / 接口级租户隔离 / `ad_class` 闸门；M1 已落地：结账聚合 / 广告投放与预算排期 / 最小保单；M1.5 已落地：理赔出账与退款退保抽象为外发占位（适配器留 BIZFLOW_INSURANCE_ADAPTER）；M2 仍是草案：分成/对账单/发票）+ `mvp/docs/协议与UI契约.md` §10/§11（现行接口与计费口径）+ `aicu-ss/knowledge/K-游戏化/prototype/mvp对接方案.md`（已有接入口径：网关代签/钱包边界/广告去重） + `knowledge/H-架构与组织/H10`（责任切割）+ `knowledge/G-行业参考与竞品地图/G06`（二清判定） | 🏷️ 参考（M0/M1 部分可作 CONTROL 参考，M2 落地后再升） |
 | 改数据库 schema | `mvp/migrations/*.sql` + `deploy/init.sql` + `mvp/README.md` | ⛔ CONTROL |
 | 改账本哈希字节布局 | Go: `internal/ledger/ledger.go`；Node: `mvp/lib/ledger-hash.js`；Python: `tools/t7_verify.py`（**三种语言同一份字节对拍参考**）+ `doc/🟣-聚合层/D67-云边感知可信通道-语义层与虚拟bus设计.md` + cane 仓 `fw/firmware/sseed/lightapp_witness.c` | ⛔ **必须三语言对拍一致**（T7 断裂点 #1） |
 | 改 Go 传输层（PG/Redis/MQTT） | `configs/config.yaml` + `deploy/docker-compose.yml` + `doc/🟠-business/P0设备鉴权链修复-H01-H02-H03-2026-12-04.md` | 🏷️ 参考（bizflow 是参考实现） |
@@ -159,3 +159,4 @@ Go 后端已显式分三层，**纯逻辑层本地零依赖可跑**：
 ## 开发协作背景（保留原记录）
 
 本仓由三人分工建成：产品负责人（甲方）/ 豆包（架构师）/ Trae（主力开发）。九份阶段一定稿文档（总方案、需求对齐基线、DDL/RBAC/协议/抽象层草案等）已归档至 [`doc/archive/phase1-豆包/`](doc/archive/phase1-豆包/)，是理解现有实现的依据（2026-12-02 归档）。
+

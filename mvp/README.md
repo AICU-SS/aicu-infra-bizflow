@@ -21,7 +21,7 @@
 2. **命令行**：`cd` 进本目录后 `node server.js`；或者从**任何**目录 `node E:\code\AICU-SS\aicu-infra-bizflow\mvp\server.js`——库、迁移、静态目录全部按 `__dirname` 定位，与当前工作目录无关。
 3. 端口被占用时服务会自动 +1 试探（8787→8792），实际端口看控制台第一行，同时写入 `data/.port`。
 4. `start.cmd` 已按 **CRLF + UTF-8** 存盘（LF 换行会让 cmd 解析中文时错位），改这个文件时别把换行改回 LF。
-5. 环境变量：`PORT` 改端口、`BIZFLOW_DB` 改库文件路径（相对路径按**当前工作目录**解析，建议给绝对路径）。
+5. 环境变量：`PORT` 改端口、`BIZFLOW_DB` 改库文件路径（相对路径按**当前工作目录**解析，建议给绝对路径）、`BIZFLOW_INSURANCE_ADAPTER` 指向外部保险适配器模块（默认留空＝占位 `stub-local`，不外发）。
 
 **版本控制**：本目录已准备纳入 `bizflow-server` 仓（路径 `mvp/`）。`data/*.db`、`*.db-wal`、`*.db-shm`、`data/.port`、日志都不进 git——见仓根 `.gitignore`。源码、`migrations/`、`public/`、`doc/`、脚本和种子 SQL 全部可入库。
 
@@ -240,7 +240,7 @@ node tools\restart-check.js     # 15 条：跨进程重启持久化（独立库 
 node tools\concurrency-check.js # 14 条：两个进程共用一库的并发正确性（data/concurrency-check.db，8897/8898）
 node tools\ad-check.js          # 11 条：广告计费可核账（data/ad-check.db，8896）
 node tools\game-cashier-check.js # 26 条：M0 游戏收银（租户隔离 / 出口门户 / 广告闸门，data/game-cashier-check.db，8895）
-node tools\m1-check.js          # 41 条：M1 结账聚合 / 广告投放与预算 / 保险保单 / 门户结账（data/m1-check.db，8894）
+node tools\m1-check.js          # 47 条：M1/M1.5 结账聚合 / 广告投放与预算 / 保险保单 / 门户结账 / 理赔出账与退保外发占位（data/m1-check.db，8894）
 ```
 
 六个脚本都会把完整输出写到 `tools/*.log`，逐条给 expected / actual。
@@ -253,7 +253,7 @@ node tools\m1-check.js          # 41 条：M1 结账聚合 / 广告投放与预�
 | `concurrency-check.js` | **PASS 14 / FAIL 0** | 库存 2 抢 8 单只成 2 单；6 次同键投递只 1 单；余额+已结算=初始 |
 | `ad-check.js` | **PASS 11 / FAIL 0** | 1/5/1249/2500 次曝光的结算额与手算逐条一致；重复上报不重复计费 |
 | `game-cashier-check.js` | **PASS 26 / FAIL 0** | 隔离 8 条（T2 看不到/改不了 T1 目录、账户、订单、广告位）；出口门户 13 条（开户/幂等/门户渲染/多笔成交/关闭失效/篡改 token/账本连续）；闸门 5 条（无凭证联盟活动拒计费且不进统计） |
-| `m1-check.js` | **PASS 41 / FAIL 0** | 结账 16 条（入车即占库/同款合并/移除回补/一次付款一条账本/重复付款不二次扣款/已付款不可取消/跨设备拦截/余额不足仍 OPEN）；广告投放 11 条（凭证闸门/pricing/广告位归属/重复 id/排期拦截/预算耗尽拦截/结算封顶）；保险 8 条（最低保费/按标的 600bp/投保幂等/保费独立账本/理赔只留痕不改钱/跨租户不可见）；门户结账 6 条（多件一次成交/重复 reqid 不扣款/空车拒绝/超额失败回补库存） |
+| `m1-check.js` | **PASS 47 / FAIL 0** | 结账 16 条（入车即占库/同款合并/移除回补/一次付款一条账本/重复付款不二次扣款/已付款不可取消/跨设备拦截/余额不足仍 OPEN）；广告投放 11 条（凭证闸门/pricing/广告位归属/重复 id/排期拦截/预算耗尽拦截/结算封顶）；保险 8 条（最低保费/按标的 600bp/投保幂等/保费独立账本/理赔只留痕不改钱/跨租户不可见）；门户结账 6 条（多件一次成交/重复 reqid 不扣款/空车拒绝/超额失败回补库存）；外发占位 6 条（适配器默认占位/理赔登记一条 CLAIM_SETTLE 且 PENDING/金额取保额上限/无 external_ref/退款登记 VOID_ON_REFUND/退保后保单仍 ACTIVE） |
 
 > 第一轮基线是 29 条全 PASS，本轮 39 条全 PASS，**没有低于基线**。
 > 实验脚本只用 `/api/v1` 与 WS 调试协议操作真实服务，不做任何 mock。
@@ -272,7 +272,8 @@ node tools\m1-check.js          # 41 条：M1 结账聚合 / 广告投放与预�
 | AppKey + 玩家 token 两层鉴权 | 未实现。只有「设备 + 一把 secret + HMAC」 |
 | SM2 签名验签 | 未实现。只用 HMAC-SHA256 |
 | CPA 成交分成结算 | 未实现。字段预留，无归因、无计算 |
-| 保单 / 保险 | **最小实现（M1）**：`insurance_product` + `policy`，保费 = max(最低保费, 标的金额×rate_bp/10000)，保费单独一条账本记录（`txn_result='premium'`）；理赔只改状态 + 写 `work_order(order_type='insurance_claim')`，**不赔付出账**（M2 运营审核） |
+| 保单 / 保险 | **最小实现（M1）**：`insurance_product` + `policy`，保费 = max(最低保费, 标的金额×rate_bp/10000)，保费单独一条账本记录（`txn_result='premium'`）；理赔只改状态 + 写 `work_order(order_type='insurance_claim')` + 登记外发，**不赔付出账** |
+| 理赔出账 / 退款退保（外域动作） | **占位（M1.5）**：`insurance_outbox` + `lib/insurance-adapter.js`。`CLAIM_SETTLE`（金额＝保额上限，标注未出账）与 `VOID_ON_REFUND`（金额＝应退保费）只登记为 `PENDING`；默认 `stub-local` 适配器 `handled=false`，换实现用 `BIZFLOW_INSURANCE_ADAPTER` 指外部模块。**本系统不改保单终态、不退保费、不出赔款** |
 | 退款回收已发道具 | 未实现。退款只回补余额与库存，`player_item` 里已发的道具**不回收**（本轮定义为已知简化） |
 | 按设备/账户列订单的公开接口 | 未实现。`GET /orders/{id}` 只能按单号取；页面上「我的订单」是前端内存记录 |
 | 商品/广告位的写接口（上架、改价、投放配置） | **广告投放已实现（M1）**：`POST /api/v1/ad/campaigns`（广告位归属/启用、pricing 只能 CPM/CPC、单价正整数、预算与排期、`ad_class` 闸门）。商品上架/改价仍靠迁移种子 |
@@ -284,7 +285,7 @@ node tools\m1-check.js          # 41 条：M1 结账聚合 / 广告投放与预�
 | 金额单位 | 只有「分」。没有多币种、没有汇率 |
 
 > 上表里与"游戏收银"相关的几项**已有方案设计与 M0–M2 分期**，见 `doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md`；接入侧看 `USER-GUIDE-游戏专用版.md`。
-> **实现状态以本表为准**：标「已实现（M0/M1）」的有最小闭环（出口门户 + 结账聚合 + 广告投放/预算/闸门 + 最小保单）；方案里的清分、对账单、发票、理赔出账仍是纸面。
+> **实现状态以本表为准**：标「已实现（M0/M1/M1.5）」的有最小闭环（出口门户 + 结账聚合 + 广告投放/预算/闸门 + 最小保单 + 理赔/退保外发占位）；方案里的清分、对账单、发票仍是纸面，理赔出账与退款退保的真实执行在外部系统。
 
 ---
 

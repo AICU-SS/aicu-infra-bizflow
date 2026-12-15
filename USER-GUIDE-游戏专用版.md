@@ -1,6 +1,6 @@
 # BizFlow 游戏接入手册（游戏专用版）
 
-> **版本**：v0.3 · 2026-12-15（M0 + M1 已落地：出口门户 / 租户隔离 / 广告闸门 / 结账聚合 / 广告投放与预算 / 最小保单）
+> **版本**：v0.4 · 2026-12-15（M0 + M1 已落地：出口门户 / 租户隔离 / 广告闸门 / 结账聚合 / 广告投放与预算 / 最小保单；M1.5：理赔出账与退款退保改为外发占位）
 > **给谁看**：要把自己的游戏（或游戏里的商城/店铺）接到 BizFlow 当成"收银台"的开发者。
 > **和 `USER-GUIDE.md` 的分工**：那份是**平台侧**运维手册（起服务、跑验证脚本、缺陷开关）；这份是**接入侧**手册（出口怎么开、钱怎么收、账怎么对、票怎么开）。
 > **设计依据**：`doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md`（落地记录见其 §12.1 M0、§12.2 M1）。
@@ -14,7 +14,7 @@
 > | 🟡 | 部分能用，但有已知限制 |
 >
 > 本手册对每个接口都标了状态。**🧩 的接口现在调用会 404，属于正常。**
-> M0（出口门户 / 租户隔离 / 广告发布闸门）与 M1（结账聚合 / 广告投放与预算 / 最小保单）已落地，对应章节是 §6、§7、§8.1、§9.1。
+> M0（出口门户 / 租户隔离 / 广告发布闸门）、M1（结账聚合 / 广告投放与预算 / 最小保单）与 M1.5（理赔出账、退款退保改为外发占位）已落地，对应章节是 §6、§7、§8.1、§9.1。
 
 ---
 
@@ -323,7 +323,7 @@ MUD 例（推荐写法，别让玩家看到裸 URL）：
 
 ---
 
-## 7. 保险：卖一份、赔一次（✅ M1 已落地，赔付出账仍 🧩 M2）
+## 7. 保险：卖一份、赔一次（✅ M1 已落地；赔付出账与退款退保为 M1.5 外发占位）
 
 ### 7.1 卖
 
@@ -363,23 +363,44 @@ base_fen = 关联流水金额；不带 biz_flow_id 则按 0 算 → 收最低保
 
 ```
 POST /api/v1/policies/{policy_id}/claim
-{ "reason": "装备在副本中损毁", "evidence_ref": "combat-log-8821" }
-→ { "ok": true, "code": "OK", "data": { "policy": { "status": "CLAIMED" },
-     "note": "已留痕，赔付待运营审核（M2）" } }
+{ "reason": "装备在副本中损毁", "evidence_ref": "combat-log-8821", "client_req_id": "clm-0001" }
+→ { "ok": true, "code": "OK", "data": {
+     "policy": { "status": "CLAIMED" },
+     "outbox_id": "OB_...",
+     "claim_settlement": { "adapter": "stub-local", "mode": "placeholder",
+                           "handled": false, "status": "PENDING", "note": "占位适配器：未外发" } } }
 ```
 
-真实行为：只把保单置 `CLAIMED` + 写一条 `work_order(order_type='insurance_claim')`，**不动钱**。
-所以：**界面和话术都不能写"已赔付"**，最多写"理赔已受理，等待核定"。重复受理返回 `OK_IDEMPOTENT`。
+真实行为：保单置 `CLAIMED` + 写 `work_order(order_type='insurance_claim')` + **登记一条赔付出账外发**，**不动钱**。
+重复受理返回 `OK_IDEMPOTENT`，且返回的是同一条 `outbox_id`（不会登记两次）。
 
-### 7.3 退款联动（🧩 M2，别提前承诺）
+**看清 `handled`**：`false` 就是"本系统只登记了，没有任何系统在出钱"。界面和话术都不能写"已赔付"，最多写"理赔已受理，等待核定"。
+赔付出账将来可能由外部保险系统执行——那是另一个系统的事，本系统只把请求排队等它来取。
 
-整单退款时：未理赔的保单置 `VOID` 并退保费（负数保费流水）；已理赔的不退。**不允许"货退了保费还在"。**
-这段还没实现——退款现在只回补余额与库存，不动保单。要对玩家承诺"退款自动退保"，得等 M2。
+### 7.3 退款联动：默认只登记（默认占位，非拒付）
+
+整单退款时，服务会自动找出这笔流水上仍 `ACTIVE` 的保单，逐张登记退保请求：
+
+```
+POST /api/v1/orders/{biz_flow_id}/refund
+{ "client_req_id": "rf-0001", "reason": "玩家取消" }
+→ { ..., "data": { "order": {...}, "refund_id": "RF_...", "ledger": {...},
+     "void_on_refund": [ { "policy_id": "POL_...", "premium_fen": 216,
+                           "outbox_id": "OB_...", "status": "PENDING",
+                           "handled": false, "note": "占位适配器：未外发" } ] } }
+```
+
+真实行为：**钱和库存照退，保单状态不变（仍 `ACTIVE`），保费不动。** 退保动作被登记为外发请求，等外部保险系统接手。
+所以对外只能说"退款已到账，退保请求已提交"，不能说"保单已作废、保费已退"。已理赔（`CLAIMED`）的保单不会登记退保。
+
+运营/接入方可自查这两类请求：`GET /api/v1/insurance/outbox`（按租户）与 `GET /api/v1/insurance/adapter`（当前适配器是谁、能做什么）。
 
 ### 7.4 现在能承诺什么、不能承诺什么
 
-- 能：投保扣费、保单可查（`GET /policies`、`GET /policies/{id}`）、保费独立上链、理赔受理留痕。
-- 不能：赔付到账、退款自动退保、保单转让/续保、保额自动按标的倍数算（现在保额是险种固定值 `coverage_fen`）。
+- 能：投保扣费、保单可查（`GET /policies`、`GET /policies/{id}`）、保费独立上链、理赔受理留痕、退款时自动登记退保请求、外发队列可查。
+- 不能：赔付到账、保单自动作废、保费自动退回、保单转让/续保、保额自动按标的倍数算（现在保额是险种固定值 `coverage_fen`）。
+
+> 换实现：把 `BIZFLOW_INSURANCE_ADAPTER` 指向一个模块（支持 `settleClaim(ctx)` / `voidOnRefund(ctx)`，返回 `{ok, handled, external_ref, note}`）即可接入外部系统。适配器加载失败会降级为 `external-broken`，交易链路照常，不会因为保险系统挂了而卡住收银。
 
 ---
 
@@ -617,7 +638,9 @@ POST /api/v1/invoices
 | GET | `/api/v1/insurance/products` | ✅ M1 | 险种（费率/最低保费/保额） |
 | POST | `/api/v1/policies` | ✅ M1 | 投保（保费按标的算，单独上链） |
 | GET | `/api/v1/policies`、`/policies/{id}` | ✅ M1 | 保单列表 / 明细 |
-| POST | `/api/v1/policies/{id}/claim` | ✅ M1 | 理赔受理（只留痕，**不赔付**） |
+| POST | `/api/v1/policies/{id}/claim` | ✅ M1 | 理赔受理（只留痕 + 登记赔付出账，**不赔付**） |
+| GET | `/api/v1/insurance/adapter` | ✅ M1.5 | 当前保险适配器：`name` / `mode` / `capabilities` |
+| GET | `/api/v1/insurance/outbox` | ✅ M1.5 | 本租户外发队列（`CLAIM_SETTLE` / `VOID_ON_REFUND`，默认 `PENDING`） |
 | POST | `/api/v1/statements` | 🧩 M2 | 生成日对账单 |
 | GET | `/api/v1/statements/{id}` | 🧩 M2 | 取对账单 + digest |
 | POST | `/api/v1/invoices` | 🧩 M2 | 开票 |
@@ -659,6 +682,8 @@ POST /api/v1/invoices
 | `COMPLIANCE_MISSING` | 非 VIRTUAL 活动没带 `compliance_ref` | 补凭证号，或先做 `VIRTUAL` |
 | `CAMPAIGN_OFF` | 不在投放窗口内 | 到 `start_day` 再投，别重试打点 |
 | `BUDGET_EXHAUSTED` | 预算已用尽 | 追加预算（新建活动）后再说 |
+| `OK_PLACEHOLDER` | 占位适配器返回（理赔出账 / 退保未外发） | 正常；`handled=false` 表示没有系统真动手 |
+| `ADAPTER_ERROR` | 保险适配器抛异常 | 外发记 `FAILED`，交易不受影响；查 `GET /insurance/outbox` |
 
 ---
 
@@ -685,20 +710,22 @@ POST /api/v1/invoices
 - [ ] 标的 3600 分 × 600bp = 216 分保费，且账本多一条 `premium` 记录（M1 已实现）
 - [ ] 理赔受理后余额不变（说明没偷着出账），`GET /policies/{id}` 显示 `CLAIMED`（M1 已实现）
 - [ ] 门户页点「加车 → 结账」一次成交多件，页面日志出现 `结账成交 BF... · 合计 ... 分`（M1 已实现）
+- [ ] 理赔后 `GET /insurance/outbox` 有一条 `CLAIM_SETTLE / PENDING`，`external_ref` 为空（M1.5 已实现）
+- [ ] 整单退款后响应里 `void_on_refund` 非空，且保单状态仍是 `ACTIVE`（M1.5 已实现）
 
 ---
 
 ## 16. 下一步
 
-M0 与 M1 都已落地（出口门户 + 接口级租户隔离 + 广告闸门 + 结账聚合 + 广告投放/预算/排期 + 最小保单），标 ✅ 的都是能跑的。
+M0、M1 与 M1.5 都已落地（出口门户 + 接口级租户隔离 + 广告闸门 + 结账聚合 + 广告投放/预算/排期 + 最小保单 + 理赔/退保外发占位），标 ✅ 的都是能跑的。
 
 剩下是 **M2：三方分成 → 对账单（statement）→ 发票（invoice）**，以及这几件与 M1 的接缝：
-- 退款联动退保（现在是"货退了保费还在"，M2 补）；
-- 理赔出账（现在只受理留痕，赔钱要运营审核后出账）；
+- 赔付出账与退保的真实执行（M1.5 只登记外发、占位适配器；真执行在外部保险系统，本系统留 `BIZFLOW_INSURANCE_ADAPTER` 接口）；
+- 外发重试与外部回执对账（占位阶段不需要）；
 - 出口大厅 `/portal/{game_slug}`（现在一次链接只对应一个商户）；
 - 门户商品按商户细分（现在按租户）。
 
 M2 的契约在本手册里保留、标 🧩——现在调用会 404，属于正常。
 
-自检脚本：`cd mvp && node tools\m1-check.js`（41 条，含结账/投放/预算/保单/门户结账）。
+自检脚本：`cd mvp && node tools\m1-check.js`（47 条，含结账/投放/预算/保单/门户结账/外发占位）。
 平台侧的操作（起服务、跑六个验证脚本、9 个缺陷开关怎么演示漏洞）看 `USER-GUIDE.md`。

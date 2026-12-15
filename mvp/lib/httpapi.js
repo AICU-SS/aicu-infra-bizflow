@@ -15,6 +15,7 @@
  */
 
 const crypto = require('crypto');
+const adapter = require('./insurance-adapter');
 
 const sha256hex = (s) => crypto.createHash('sha256').update(s || '', 'utf8').digest('hex');
 const hmac = (secret, s) => crypto.createHmac('sha256', secret).update(s, 'utf8').digest('hex');
@@ -220,6 +221,46 @@ document.getElementById('close').addEventListener('click', function () {
 
 function createRouter(deps) {
   const { store, dbx, devices, getMode, log, buildLedgerRecord, onMutate } = deps;
+
+  /**
+   * 把「理赔出账」交给适配器：默认占位只登记，不外发、不造钱。
+   * 返回给接口的是一句人话，别让接入方以为钱已经到了。
+   */
+  async function dispatchSettleClaim(ctx) {
+    const ad = adapter.getAdapter();
+    let out = { ok: true, code: 'OK_PLACEHOLDER', handled: false, note: '占位适配器：未外发' };
+    try {
+      out = await ad.settleClaim(ctx);
+    } catch (e) {
+      out = { ok: false, code: 'ADAPTER_ERROR', handled: false, note: `适配器异常：${e && e.message}` };
+    }
+    const status = out.handled ? 'SENT' : (out.ok === false ? 'FAILED' : 'PENDING');
+    if (ctx.outbox_id) store.outboxMark(ctx.outbox_id, { status, adapter: ad.name, external_ref: out.external_ref, note: out.note });
+    return { adapter: ad.name, mode: ad.mode || 'placeholder', handled: !!out.handled, status, note: out.note || null };
+  }
+
+  /** 把「退款联动退保」交给适配器：一次退款可能牵动多张保单 */
+  async function dispatchVoidOnRefund(ctx) {
+    const ad = adapter.getAdapter();
+    const items = [];
+    for (const p of ctx.policies) {
+      let out = { ok: true, code: 'OK_PLACEHOLDER', handled: false, note: '占位适配器：未外发' };
+      try {
+        out = await ad.voidOnRefund({
+          tenant_id: ctx.tenant_id, biz_flow_id: ctx.biz_flow_id, refund_id: ctx.refund_id, amount_fen: ctx.amount_fen,
+          policy_id: p.policy_id, account_id: null, premium_fen: p.premium_fen, outbox_id: p.outbox_id,
+          policies: [p],
+        });
+      } catch (e) {
+        out = { ok: false, code: 'ADAPTER_ERROR', handled: false, note: `适配器异常：${e && e.message}` };
+      }
+      const status = out.handled ? 'SENT' : (out.ok === false ? 'FAILED' : 'PENDING');
+      if (p.outbox_id) store.outboxMark(p.outbox_id, { status, adapter: ad.name, external_ref: out.external_ref, note: out.note });
+      items.push({ policy_id: p.policy_id, premium_fen: p.premium_fen, outbox_id: p.outbox_id, status, handled: !!out.handled, note: out.note || null });
+    }
+    return items;
+  }
+
 
   function auth(req, rawBody, pathOnly) {
     const mode = getMode();
@@ -501,8 +542,23 @@ function createRouter(deps) {
         const r = store.refundOrder(o, { client_req_id: body.client_req_id, reason: body.reason, mode: scene.mode, buildRecord: buildLedgerRecord });
         if (!r.ok) return json(res, 400, { ok: false, code: r.code, msg: r.msg });
         log('ok', '商城', `退款 ${o.biz_flow_id}：回补余额 ${o.amount_fen} 分、回补库存 ${o.qty}（同一事务）`, 'OK');
+        // 退款联动退保：本系统只登记，交给适配器（默认占位）
+        let voidOnRefund = null;
+        if (r.pending_policies && r.pending_policies.length) {
+          voidOnRefund = await dispatchVoidOnRefund({
+            tenant_id: o.tenant_id, biz_flow_id: o.biz_flow_id, refund_id: r.refund_id,
+            amount_fen: o.amount_fen, policies: r.pending_policies,
+          });
+          log('info', '保险', `退款联动退保：${voidOnRefund.length} 张保单已登记外发（${voidOnRefund.map((x) => x.status).join(',')}）`, 'PENDING');
+        }
         onMutate();
-        return json(res, 200, { ok: true, code: r.code, data: { order: store.getFlow(o.biz_flow_id), refund_id: r.refund_id, ledger: r.ledger || null } });
+        return json(res, 200, {
+          ok: true, code: r.code,
+          data: {
+            order: store.getFlow(o.biz_flow_id), refund_id: r.refund_id, ledger: r.ledger || null,
+            void_on_refund: voidOnRefund,
+          },
+        });
       }
 
       /* ---------- 结账（购物车聚合） ---------- */
@@ -596,11 +652,27 @@ function createRouter(deps) {
       if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/policies\/([\w-]+)\/claim$/))) {
         const po = store.policyGet(m[1]);
         if (!po || (tenant && po.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'POLICY_NOT_FOUND' });
-        const r = store.policyClaim({ policy_id: m[1], tenant_id: tenant, reason: body.reason, evidence_ref: body.evidence_ref, device_id: scene.device.id });
+        const r = store.policyClaim({ policy_id: m[1], tenant_id: tenant, reason: body.reason, evidence_ref: body.evidence_ref, device_id: scene.device.id, client_req_id: body.client_req_id });
         if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
-        log('warn', '保险', `理赔申请 ${m[1]}：${body.reason || '无原因'}（只留痕，赔付出账需运营审核）`, r.code);
+        const settled = r.outbox_id
+          ? await dispatchSettleClaim({
+            tenant_id: po.tenant_id, policy_id: po.policy_id, account_id: po.account_id, biz_flow_id: po.biz_flow_id,
+            amount_fen: po.coverage_fen, coverage_fen: po.coverage_fen, premium_fen: po.premium_fen,
+            outbox_id: r.outbox_id, reason: body.reason,
+          })
+          : null;
+        log('warn', '保险', `理赔受理 ${m[1]}：${body.reason || '无原因'}（赔付出账 ${settled ? settled.status : '-'}，适配器 ${settled ? settled.adapter : '-'}）`, r.code);
         onMutate();
-        return json(res, 200, { ok: true, code: r.code, data: { policy: r.policy, note: '已留痕，赔付待运营审核（M2）' } });
+        return json(res, 200, {
+          ok: true, code: r.code,
+          data: { policy: r.policy, outbox_id: r.outbox_id || null, claim_settlement: settled, note: settled ? settled.note : '已留痕' },
+        });
+      }
+      if (req.method === 'GET' && p === '/api/v1/insurance/adapter') {
+        return json(res, 200, { ok: true, code: 'OK', data: adapter.describeAdapter() });
+      }
+      if (req.method === 'GET' && p === '/api/v1/insurance/outbox') {
+        return json(res, 200, { ok: true, code: 'OK', data: { outbox: store.outboxList(tenant, 50) } });
       }
 
       /* ---------- 广告 ---------- */

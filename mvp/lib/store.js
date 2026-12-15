@@ -202,6 +202,18 @@ function refundOrder(o, opts = {}) {
     h.prepare('INSERT INTO work_order (biz_flow_id, device_id, order_type, content, status, ts) VALUES (?,?,?,?,?,?)')
       .run(order.biz_flow_id, order.device_id, 'refund', `退款 ${order.amount_fen} 分：${o.reason || '无原因'}`, 'open', Date.now());
 
+    // 退款联动退保：本系统只登记外发（占位），保单状态与保费由外部保险系统决定，见 §7.3 / insurance-adapter.js
+    const pendingPolicies = [];
+    for (const p of h.prepare("SELECT policy_id, account_id, premium_fen FROM policy WHERE tenant_id = ? AND biz_flow_id = ? AND status = 'ACTIVE'")
+      .all(order.tenant_id, order.biz_flow_id)) {
+      const ob = outboxAddIn(h, {
+        tenant_id: order.tenant_id, kind: 'VOID_ON_REFUND', policy_id: p.policy_id, biz_flow_id: order.biz_flow_id,
+        account_id: p.account_id, amount_fen: p.premium_fen, client_req_id: o.client_req_id,
+        note: `整单退款 ${order.biz_flow_id}：应退保费 ${p.premium_fen} 分，待外部退保（本系统未动保单与保费）`,
+      });
+      pendingPolicies.push({ policy_id: p.policy_id, premium_fen: p.premium_fen, outbox_id: ob.outbox_id });
+    }
+
     let ledger = null;
     if (typeof opts.buildRecord === 'function') {
       const a = h.prepare('SELECT tail_hash, tail_seq FROM ledger_anchor WHERE device_id = ?').get(order.device_id);
@@ -219,7 +231,7 @@ function refundOrder(o, opts = {}) {
       }
       ledger = { seq: rec.seq, hash: rec.hash };
     }
-    return { ok: true, code: 'OK', refund_id: rid_, ledger };
+    return { ok: true, code: 'OK', refund_id: rid_, ledger, pending_policies: pendingPolicies };
   });
 }
 
@@ -526,19 +538,66 @@ function policyBuy(o, opts = {}) {
   });
 }
 
-/** 理赔：只留痕不改钱。赔付出账需运营审核（M2），这里不造钱。 */
+/* ---------------- 保险外域外发队列（占位 / 留接口） ----------------
+ * 理赔出账与退款退保这两件事本系统不做，只登记到 insurance_outbox，
+ * 由 lib/insurance-adapter.js 的适配器决定就地占位还是外发到别的系统。
+ * 这里只做同步的「登记 + 状态回写」，不碰钱、不改保单终态。
+ */
+
+const OB_COLS = `outbox_id, tenant_id, kind, policy_id, biz_flow_id, account_id, amount_fen,
+  status, adapter, external_ref, note, client_req_id, created_at, updated_at`;
+
+/** 登记一条外发（事务内幂等：同一保单同一流水同一类型只一条） */
+function outboxAddIn(h, o) {
+  const ex = h.prepare('SELECT outbox_id, status FROM insurance_outbox WHERE tenant_id = ? AND kind = ? AND policy_id IS ? AND biz_flow_id IS ?')
+    .get(o.tenant_id, o.kind, o.policy_id || null, o.biz_flow_id || null);
+  if (ex) return { outbox_id: ex.outbox_id, duplicate: true, status: ex.status };
+  const id = rid('OB_');
+  const t = Date.now();
+  h.prepare(`INSERT INTO insurance_outbox (${OB_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    id, o.tenant_id, o.kind, o.policy_id || null, o.biz_flow_id || null, o.account_id || null,
+    Math.round(Number(o.amount_fen) || 0), 'PENDING', null, null, o.note || null, o.client_req_id || null, t, t,
+  );
+  return { outbox_id: id, duplicate: false, status: 'PENDING' };
+}
+
+const outboxGet = (id) => dbx.get(`SELECT ${OB_COLS} FROM insurance_outbox WHERE outbox_id = ?`, id) || null;
+const outboxList = (tenantId, limit = 50) => tenantId
+  ? dbx.all(`SELECT ${OB_COLS} FROM insurance_outbox WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?`, tenantId, limit)
+  : dbx.all(`SELECT ${OB_COLS} FROM insurance_outbox ORDER BY created_at DESC LIMIT ?`, limit);
+
+/** 适配器回来后的回写：SENT（外部接手）/ FAILED（外部拒绝）/ PENDING（占位，保持原样） */
+function outboxMark(id, o = {}) {
+  return inTx((h) => {
+    const cur = h.prepare('SELECT outbox_id FROM insurance_outbox WHERE outbox_id = ?').get(id);
+    if (!cur) return { ok: false, code: 'NOT_FOUND' };
+    h.prepare('UPDATE insurance_outbox SET status = ?, adapter = COALESCE(?, adapter), external_ref = COALESCE(?, external_ref), note = COALESCE(?, note), updated_at = ? WHERE outbox_id = ?')
+      .run(o.status || 'PENDING', o.adapter || null, o.external_ref || null, o.note || null, Date.now(), id);
+    return { ok: true, code: 'OK', outbox: outboxGet(id) };
+  });
+}
+
+/** 理赔：只留痕不改钱；同时把「赔付出账」登记到外发队列（占位，待外部系统） */
 function policyClaim(o) {
   return inTx((h) => {
-    const p = h.prepare('SELECT policy_id, tenant_id, status FROM policy WHERE policy_id = ?').get(o.policy_id);
+    const p = h.prepare('SELECT policy_id, tenant_id, status, account_id, biz_flow_id, premium_fen, coverage_fen FROM policy WHERE policy_id = ?').get(o.policy_id);
     if (!p || p.tenant_id !== o.tenant_id) return { ok: false, code: 'POLICY_NOT_FOUND' };
-    if (p.status === 'CLAIMED') return { ok: true, code: 'OK_IDEMPOTENT', policy: policyGet(o.policy_id) };
+    if (p.status === 'CLAIMED') {
+      const ob = h.prepare("SELECT outbox_id FROM insurance_outbox WHERE tenant_id = ? AND kind = 'CLAIM_SETTLE' AND policy_id IS ?").get(o.tenant_id, p.policy_id);
+      return { ok: true, code: 'OK_IDEMPOTENT', policy: policyGet(o.policy_id), outbox_id: ob ? ob.outbox_id : null };
+    }
     if (p.status !== 'ACTIVE') return { ok: false, code: 'POLICY_NOT_ACTIVE', msg: `保单状态 ${p.status}` };
     const r = h.prepare("UPDATE policy SET status = 'CLAIMED' WHERE policy_id = ? AND status = 'ACTIVE'").run(o.policy_id);
     if (!r.changes) abort('STEP_CONFLICT', '保单状态已变化');
     h.prepare('INSERT INTO work_order (biz_flow_id, device_id, order_type, content, status, ts) VALUES (?,?,?,?,?,?)')
       .run(o.policy_id, o.device_id || null, 'insurance_claim',
         `理赔申请：${o.reason || '无原因'}（证据 ${o.evidence_ref || '无'}）`, 'open', Date.now());
-    return { ok: true, code: 'OK', policy: policyGet(o.policy_id) };
+    const ob = outboxAddIn(h, {
+      tenant_id: p.tenant_id, kind: 'CLAIM_SETTLE', policy_id: p.policy_id, biz_flow_id: p.biz_flow_id,
+      account_id: p.account_id, amount_fen: p.coverage_fen, client_req_id: o.client_req_id,
+      note: `理赔受理：申请赔付额取保额上限 ${p.coverage_fen} 分（未出账）`,
+    });
+    return { ok: true, code: 'OK', policy: policyGet(o.policy_id), outbox_id: ob.outbox_id };
   });
 }
 
@@ -984,6 +1043,7 @@ module.exports = {
   adTrack, adAgg, adSettle, adSettlementList, adEventCount,
   checkoutCreate, checkoutAddItem, checkoutRemoveItem, checkoutCancel, checkoutPay, checkoutGet, checkoutList,
   insProductList, insProductGet, policyBuy, policyGet, policyClaim, policyList,
+  outboxAddIn, outboxGet, outboxList, outboxMark,
   merchantList, merchantGet, createExit, exitGet, exitExpireIfNeeded, exitOpen, exitAggregate, exitClose, exitList,
   reset, dbStatus,
 };

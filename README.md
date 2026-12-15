@@ -60,9 +60,9 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
    │
    ├── Watchdog4heart-BT …… 第一应用锚（医疗看护域参考实现）
    │
-   └── 支付域（本仓 + aicu-app-cane-sdk）
-        ├── aicu-app-cane-sdk ………… 设备端：导盲手杖 ESP32 SDK（第二应用锚）
-        └── aicu-infra-bizflow … 云端端：本仓（验证中间产物 / 低级参考）
+   └── 支付域（本仓 + aicu-app-cane）
+        ├── aicu-app-cane · sdk/ ……… 设备端：导盲手杖 ESP32 SDK（第二应用锚，2026-12-15 起并入单一 app 仓）
+        └── aicu-infra/bizflow …… 云端端：本仓（验证中间产物 / 低级参考）
 ```
 
 - **本仓与主仓的关系**：主仓定标准与架构；本仓是支付域的**云端侧参考实现**，不定义标准。主仓对两仓的关联性审评见 [AICU-SS 组织扩张审评](https://gitee.com/chider/AICU-SS/blob/master/doc/B31-%E7%BB%84%E7%BB%87%E6%89%A9%E5%BC%A0%E5%AE%A1%E8%AF%84-bizflow%E4%B8%8Ecane%E4%B8%A4%E4%BB%93.md)。
@@ -70,7 +70,7 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
 
 ## 它解决什么问题
 
-未来导盲手杖（aicu-app-cane-sdk，NFC 非接卡）需要云端承接服务请求：设备初始化、支付流转、对账举证。本仓把这条链路的基本流程跑通，作为商超自建系统的对照样本。
+未来导盲手杖（`aicu-app-cane/sdk`，NFC 非接卡）需要云端承接服务请求：设备初始化、支付流转、对账举证。本仓把这条链路的基本流程跑通，作为商超自建系统的对照样本。
 
 ## 当前状态（如实）
 
@@ -78,7 +78,7 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
 |---|---|
 | 工程骨架 + 收银引擎 + 状态机 + 租户/权限/钩子抽象层 | ✅ 已有（Go + Gin + GORM + MQTT + PostgreSQL + Redis + JWT + RBAC） |
 | biz_flow_id 双层幂等 + MQTT HMAC 验签 + nonce 防重放 + ts 时间窗 | ✅ 已有 |
-| 与 aicu-app-cane-sdk 端到端联调 | 🟡 主链路自报已跑通（见归档的 [本地验证记录](doc/archive/takeover-T4-T13-2026-10-19-23/本地验证记录.md)，**未经 AICU-SS 侧复核**）；**见证链段摄入协议已对齐（路线 A 已实现）**——cane 真机记录现可按 cane 域哈希自洽校验 + cane genesis 锚点摄入并映射业务字段（[T7](doc/archive/takeover-T4-T13-2026-10-19-23/T7-cane-bizflow摄入协议对齐.md)）；**运行时全链路联调已完成（T12，真 PG/Redis/MQTT 20/20，见 [T12](doc/archive/takeover-T4-T13-2026-10-19-23/T12-端到端联调记录.md)）**；真机 ESP32 仍未参与（cane 源由 e2e 按设备侧语义复刻上送） |
+| 与 `aicu-app-cane/sdk` 端到端联调 | 🟡 主链路自报已跑通（见归档的 [本地验证记录](doc/archive/takeover-T4-T13-2026-10-19-23/本地验证记录.md)，**未经 AICU-SS 侧复核**）；**见证链段摄入协议已对齐（路线 A 已实现）**——cane 真机记录现可按 cane 域哈希自洽校验 + cane genesis 锚点摄入并映射业务字段（[T7](doc/archive/takeover-T4-T13-2026-10-19-23/T7-cane-bizflow摄入协议对齐.md)）；**运行时全链路联调已完成（T12，真 PG/Redis/MQTT 20/20，见 [T12](doc/archive/takeover-T4-T13-2026-10-19-23/T12-端到端联调记录.md)）**；真机 ESP32 仍未参与（cane 源由 e2e 按设备侧语义复刻上送） |
 | Go 编译验证 | ✅ 云端已验证（2026-10-19）+ ✅ 本地已可验证（2026-10-21 纠正：本地 `go1.26.7` 就绪）；`go build` / `go vet` / `go test ./...` 全绿 |
 | 端到端联调（T12） | ✅ 本地 Docker 三件套（PG16/Redis7/EMQX5.7）healthy；`cmd/e2e` 8 步 20 断言**全新库首跑 20/20**；联调修复 2 个真 bug（断链工单随事务回滚丢失 / 良性重投落异常工单），见 [T12](doc/archive/takeover-T4-T13-2026-10-19-23/T12-端到端联调记录.md) |
 | 见证链对齐（链式哈希 / 锚点 / 非对称签名 / 对账举证口） | 🟢 T4 草案+编码落地（对账举证端点 + 公钥验签层 + 链路摄入）+ T6 记录封套对齐 specs v0.9 + **T7 路线 A 已实现（cane 真机记录可摄入）** + **T13 config_hash 已落地**（`Config.Fingerprint()` 截 8B 指纹 + `/health` 暴露归因段，见 [T13](doc/archive/takeover-T4-T13-2026-10-19-23/T13-config_hash实际取值.md)） |
@@ -97,12 +97,18 @@ AICU-SS（主仓，宪法 + 认证 + 组织叙事）
 ## 路线
 
 - **第一阶段（文档归位）**：✅ 本 README + LICENSE + TASKS.md。
-- **第二阶段（轻量见证）**：✅ 草案 + 编码落地（2026-10-19）——对账举证端点 + 公钥验签层 + 链路摄入 + specs v0.9 记录封套；✅ **cane↔bizflow 摄入协议断裂点已按路线 A 对齐（T7，2026-10-21）**——cane 真机记录现可摄入并映射业务字段（[T7 设计](doc/archive/takeover-T4-T13-2026-10-19-23/T7-cane-bizflow摄入协议对齐.md)）；✅ **运行时端到端联调完成（T12，2026-10-22）**——真 PG/Redis/MQTT 20/20，修复 2 个真 bug（[T12](doc/archive/takeover-T4-T13-2026-10-19-23/T12-端到端联调记录.md)）；✅ **config_hash 实际取值落地（T13，2026-10-22）**（[T13](doc/archive/takeover-T4-T13-2026-10-19-23/T13-config_hash实际取值.md)）。设备侧签名升级由 aicu-app-cane-sdk 负责（见其 `doc/08-见证链适配与路线.md`）。**范围仅限"参考"所需最小集。**
+- **第二阶段（轻量见证）**：✅ 草案 + 编码落地（2026-10-19）——对账举证端点 + 公钥验签层 + 链路摄入 + specs v0.9 记录封套；✅ **cane↔bizflow 摄入协议断裂点已按路线 A 对齐（T7，2026-10-21）**——cane 真机记录现可摄入并映射业务字段（[T7 设计](doc/archive/takeover-T4-T13-2026-10-19-23/T7-cane-bizflow摄入协议对齐.md)）；✅ **运行时端到端联调完成（T12，2026-10-22）**——真 PG/Redis/MQTT 20/20，修复 2 个真 bug（[T12](doc/archive/takeover-T4-T13-2026-10-19-23/T12-端到端联调记录.md)）；✅ **config_hash 实际取值落地（T13，2026-10-22）**（[T13](doc/archive/takeover-T4-T13-2026-10-19-23/T13-config_hash实际取值.md)）。设备侧签名升级由 `aicu-app-cane/sdk` 负责（见其 `doc/08-见证链适配与路线.md`）。**范围仅限"参考"所需最小集。**
 - **不做**：保险分流深化、商户收购扩展、集群灾备完善——商超自行适配时按自己的系统做，本项目不陪跑。
 
 ## 任务交互
 
 见 [TASKS.md](TASKS.md)——当前任务、验证状态、交互协议（谁确认什么、如何回报）。
+
+## 本仓 `doc/` 迁入的文档
+
+| 文档 | 来源 | 说明 |
+|---|---|---|
+| [D67-云边感知可信通道-语义层与虚拟bus设计.md](doc/D67-云边感知可信通道-语义层与虚拟bus设计.md) | 主仓 `aicu-ss/doc/`（2026-12-15 分流）| 云边对接的语义层与虚拟 bus 设计；本仓是其主要落点 |
 
 ## 开发协作背景（保留原记录）
 

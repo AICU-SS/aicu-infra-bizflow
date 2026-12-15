@@ -855,7 +855,7 @@ const api = httpapi.createRouter({
 });
 
 const server = http.createServer((req, res) => {
-  if (req.url.startsWith('/api/')) { api.route(req, res); return; }
+  if (req.url.startsWith('/api/') || req.url.startsWith('/portal/')) { api.route(req, res); return; }
   const u = new URL(req.url, 'http://localhost');
   let p = decodeURIComponent(u.pathname);
   if (p === '/' || p === '') p = '/index.html';
@@ -883,6 +883,7 @@ function ready(port) {
   console.log(`  本机地址：http://127.0.0.1:${port}`);
   console.log(`  数据库：${dbx.DB_FILE}（SQLite / WAL）`);
   console.log(`  接入示例：http://127.0.0.1:${port}/demo/game.html`);
+  console.log('  游戏收银：POST /api/v1/exits 开出口 → 返回 /portal/<token> 一次性门户');
   console.log(`  对外接口：http://127.0.0.1:${port}/api/v1/…（HMAC 签名，见 README）`);
   console.log(`  WebSocket：ws://127.0.0.1:${port}/ws`);
   console.log('');

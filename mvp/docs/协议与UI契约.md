@@ -231,22 +231,34 @@ prev_hash(32B, hex→bytes) ‖ version(1) ‖ seq(4,BE) ‖ ts_uptime_ms(8,BE) 
 
 | 接口 | 幂等依据 | 事务 | 备注 |
 |---|---|---|---|
-| `GET /catalog` | — | 只读 | 只返回 T1 商品 |
-| `GET /account/{id}` | — | 只读 | 含 `items[]`（已发道具） |
-| `POST /orders` | `UNIQUE(device_id, client_req_id)` | 是 | 命中已有单返回 `OK_IDEMPOTENT`，**不再扣库存** |
-| `GET /orders/{id}` | — | 只读 | 单号取单 |
+| `GET /catalog` | — | 只读 | 只返回**签名设备所属租户**的商品（M0 起不再写死 T1） |
+| `GET /account/{id}` | — | 只读 | 含 `items[]`（已发道具）；租户不符按 404 |
+| `POST /orders` | `UNIQUE(device_id, client_req_id)` | 是 | 命中已有单返回 `OK_IDEMPOTENT`，**不再扣库存**；租户取签名设备，商品须同租户 |
+| `GET /orders/{id}` | — | 只读 | 单号取单；租户不符按 404 |
 | `POST /orders/{id}/pay` | 状态机 + CAS | 是 | 设备归属不符（非 H05）返回 `DEVICE_MISMATCH` |
 | `POST /orders/{id}/refund` | `UNIQUE(refund.client_req_id)` | 是 | 仅 `step=3` 可退 |
-| `GET /ad/slots` | — | 只读 | 广告位 + 在投活动 + 今日计数 + 结算 |
-| `POST /ad/events` | `event_id` 主键 + `UNIQUE(client_req_id)` | 是 | 重复返回 `DUPLICATE_EVENT`，不计费 |
-| `GET /ad/stats` | — | 只读 | `?day=` 默认 UTC 今天 |
-| `POST /ad/settle` | `UNIQUE(slot_id, day)` | 是 | 覆盖式重算，落 `basis` |
+| `POST /account/{id}/credit` | `ledger_record(device_id, client_req_id)` | 是 | 入账，租户不符 404 |
+| `GET /merchants` | — | 只读 | 本租户商户目录（M0） |
+| `POST /exits` | `UNIQUE(device_id, client_req_id)` | 是 | 开出口，返回 `token` + `portal_url`（`EX1.<b64url>.<hmac16>`） |
+| `GET /exits`、`GET /exits/{id}` | — | 只读 | 出口状态 + 流水汇总 |
+| `POST /exits/{id}/close` | 状态机 | 是 | 有已支付流水 → COMPLETED，否则 ABANDONED；签发设备以外返回 `DEVICE_MISMATCH` |
+| `GET /portal/{token}` | — | — | **免签**门户页（HTML），一次性，结束即失效 |
+| `POST /portal/{token}/buy` | `UNIQUE(device_id, client_req_id)` | 是 | 代玩家下单 + 即时结算；`EXIT_CLOSED` / `EXIT_NOT_FOUND` |
+| `POST /portal/{token}/close`、`GET /portal/{token}/state` | — | 是 / 只读 | 关闭与状态查询 |
+| `GET /ad/slots` | — | 只读 | 广告位 + 在投活动 + 今日计数 + 结算（按租户过滤） |
+| `POST /ad/events` | `event_id` 主键 + `UNIQUE(client_req_id)` | 是 | 重复返回 `DUPLICATE_EVENT`；非 VIRTUAL 且无 `compliance_ref` 返回 `NOT_PUBLISHABLE` |
+| `GET /ad/stats` | — | 只读 | `?day=` 默认 UTC 今天，按租户过滤 |
+| `POST /ad/settle` | `UNIQUE(slot_id, day)` | 是 | 覆盖式重算，落 `basis`；广告位不属本租户返回 `NOT_FOUND` |
+| `GET /ad/publishable/{campaign_id}` | — | 只读 | 发布闸门判定：`publishable` / `ad_class` / `why`（`COMPLIANCE_MISSING` 等） |
 | `GET /ledger/{device}` | — | 只读 | 锚点 + 记录 |
 | `GET /health`、`GET /meta/schema` | — | 只读 | **免签名**，排障用 |
 
 > `meta/schema` 的存在意义：证明「唯一索引真实存在」。返回每张表的行数与 `PRAGMA index_list`，缺陷模式打开 H07/H09 后能直接看到 `uk_wo_flow_type` / `uk_ledger_seq` 消失。
 
 ## 11. 广告计费契约（假设，可改）
+
+> **草案指引（2026-12-15，部分已落地）**：广告**分级**字段 `ad_class`（VIRTUAL/ALLIANCE/DIRECT）与 `compliance_ref` 闸门**已在 M0 落地**（入库字段 + `NOT_PUBLISHABLE` 拦截 + `GET /ad/publishable/{id}` 查询）；投放预算上限、三方分成、"责任归属随渲染位置走"仍是方案内容，见 `doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md` §7.5–§7.6。
+> 本节公式仍是现行实现（`store.js adSettle`）；分成与预算落地前不属于 CONTROL，不要按它写联调。
 
 ```
 CPM: amount = Math.round(impressions * unit_price_fen / 1000)     // 千次曝光价
@@ -270,5 +282,8 @@ CPA: cpa_bp 字段预留，本轮不参与任何计算
 
 - 不得在 Node 层用「单线程所以安全」当并发保证；并发正确性必须来自条件 UPDATE / 唯一索引 / 行级 CAS。
 - 不得把缺陷模式实现成「代码里 if 一下跳过检查」——H07/H09 必须**物理 DROP 索引**，另外 7 个才走代码分支。
-- 不得在文档里暗示已有撮合、多租户隔离、AppKey+token、SM2 验签、CPA 结算。
+- 不得在文档里暗示已有撮合引擎、AppKey+player token 两层鉴权、SM2 验签、CPA 结算。
+  （**M0 起接口级租户隔离与出口门户是真实能力**，可以写；但"数据分区/商户 RBAC/运营台跨租户视图"仍不许暗示。）
 - 不得把 `demo/game.html` 里前端持钥的写法当成推荐接入方式（真实接入由游戏服务端代签）。
+- 不得把 `/portal/<token>` 的 token 当成"可重复使用的登录态"：一次性、有 TTL、关闭即失效；token 也不落库。
+- 不得在门户页放真实商业广告（`ad_class` 非 VIRTUAL）而又不落 `compliance_ref`；闸门会拦计费，别用绕过闸门的写法"先跑起来"。

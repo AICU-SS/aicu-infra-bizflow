@@ -34,7 +34,7 @@ function inTx(fn) {
 /* ============================ 流水 / 订单 ============================ */
 
 const FLOW_COLS = `biz_flow_id, client_req_id, device_id, tenant_id, account_id, product_id, qty,
-  amount_fen, pay_type, operator, status, biz_step, side, txn_result, create_ts, complete_ts, last_code`;
+  amount_fen, pay_type, operator, status, biz_step, side, txn_result, create_ts, complete_ts, last_code, exit_id`;
 
 function rowToFlow(r) {
   if (!r) return null;
@@ -44,6 +44,7 @@ function rowToFlow(r) {
     amount_fen: r.amount_fen, pay_type: r.pay_type, operator: r.operator,
     status: r.status, biz_step: r.biz_step, side: r.side, txn_result: r.txn_result,
     create_ts: r.create_ts, complete_ts: r.complete_ts, last_code: r.last_code || '',
+    exit_id: r.exit_id || null,
   };
 }
 
@@ -67,7 +68,11 @@ function createFlow(o) {
     const pre = h.prepare(`SELECT ${FLOW_COLS} FROM orders WHERE device_id = ? AND client_req_id = ?`).get(o.device_id, o.client_req_id);
     if (pre) return { ok: true, code: 'OK_IDEMPOTENT', flow: rowToFlow(pre) };
     if (o.product_id) {
-      const p = h.prepare('SELECT product_id, price_fen, stock, status FROM product WHERE product_id = ?').get(o.product_id);
+      // 租户隔离：商品必须属于本单租户（跨租户一律按“不存在”处理，不泄漏别家目录）
+      const sql = 'SELECT product_id, price_fen, stock, status, tenant_id FROM product WHERE product_id = ?';
+      const p = o.tenant_id
+        ? h.prepare(`${sql} AND tenant_id = ?`).get(o.product_id, o.tenant_id)
+        : h.prepare(sql).get(o.product_id);
       if (!p) abort('PRODUCT_NOT_FOUND', `商品 ${o.product_id} 不存在`);
       if (p.status !== 'on') abort('PRODUCT_OFF', `商品 ${o.product_id} 已下架`);
       const qty = Number(o.qty) || 1;
@@ -79,10 +84,10 @@ function createFlow(o) {
     }
     const id = o.biz_flow_id || rid('BF');
     try {
-      h.prepare(`INSERT INTO orders (${FLOW_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      h.prepare(`INSERT INTO orders (${FLOW_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         id, o.client_req_id, o.device_id, o.tenant_id || null, o.account_id || null, o.product_id || null,
         o.qty || 1, o.amount_fen, o.pay_type, o.operator || 'op', 'pending', SM.STEP.PENDING,
-        'buy', 'ok', Date.now(), null, ''
+        'buy', 'ok', Date.now(), null, '', o.exit_id || null
       );
     } catch (e) {
       if (!isUnique(e)) throw e;
@@ -394,14 +399,33 @@ function useNonce(deviceId, nonce, ttlMs, bypass) {
 
 /* ============================ 广告 ============================ */
 
-function adSlotList() {
-  return dbx.all(`SELECT s.slot_id, s.tenant_id, s.name, s.status, s.cpa_bp,
-    c.campaign_id, c.name AS campaign_name, c.pricing, c.unit_price_fen, c.cpa_bp AS campaign_cpa_bp
+/** tenantId 为空 = 全租户视角（仅运营台快照用）；接口一律传当前设备租户 */
+function adSlotList(tenantId) {
+  const sql = `SELECT s.slot_id, s.tenant_id, s.name, s.status, s.cpa_bp,
+    c.campaign_id, c.name AS campaign_name, c.pricing, c.unit_price_fen, c.cpa_bp AS campaign_cpa_bp,
+    c.ad_class, c.compliance_ref
     FROM ad_slot s LEFT JOIN ad_campaign c ON c.slot_id = s.slot_id AND c.status = 'on'
-    WHERE s.tenant_id = 'T1' ORDER BY s.slot_id`);
+    ${tenantId ? 'WHERE s.tenant_id = ?' : ''} ORDER BY s.slot_id`;
+  return tenantId ? dbx.all(sql, tenantId) : dbx.all(sql);
 }
-function adCampaignList() {
-  return dbx.all('SELECT campaign_id, slot_id, tenant_id, name, pricing, unit_price_fen, cpa_bp, status FROM ad_campaign ORDER BY campaign_id');
+function adCampaignList(tenantId) {
+  const sql = 'SELECT campaign_id, slot_id, tenant_id, name, pricing, unit_price_fen, cpa_bp, status, ad_class, compliance_ref FROM ad_campaign'
+    + (tenantId ? ' WHERE tenant_id = ?' : '') + ' ORDER BY campaign_id';
+  return tenantId ? dbx.all(sql, tenantId) : dbx.all(sql);
+}
+const adCampaignGet = (campaignId) => dbx.get(
+  `SELECT campaign_id, slot_id, tenant_id, name, pricing, unit_price_fen, cpa_bp, status, ad_class, compliance_ref
+   FROM ad_campaign WHERE campaign_id = ?`, campaignId) || null;
+const adSlotGet = (slotId) => dbx.get('SELECT slot_id, tenant_id, name, status, cpa_bp FROM ad_slot WHERE slot_id = ?', slotId) || null;
+
+/** 发布闸门：ALLIANCE / DIRECT 必须有凭证号，否则不许发布（uncertain 一律按不可发布处理） */
+function adPublishable(c) {
+  if (!c) return { publishable: false, why: 'CAMPAIGN_NOT_FOUND' };
+  const cls = c.ad_class || 'VIRTUAL';
+  if (c.status !== 'on') return { publishable: false, ad_class: cls, why: 'CAMPAIGN_OFF' };
+  if (cls === 'VIRTUAL') return { publishable: true, ad_class: cls, why: 'OK_VIRTUAL', note: '游戏内虚拟广告，不构成商业广告' };
+  if (!c.compliance_ref) return { publishable: false, ad_class: cls, why: 'COMPLIANCE_MISSING', note: '缺少法务凭证号（COMPLIANCE_MISSING）' };
+  return { publishable: true, ad_class: cls, why: 'OK', note: '凭证在案' };
 }
 
 /**
@@ -410,8 +434,13 @@ function adCampaignList() {
  */
 function adTrack(o) {
   return inTx((h) => {
-    const c = h.prepare('SELECT campaign_id, slot_id, pricing, unit_price_fen FROM ad_campaign WHERE campaign_id = ?').get(o.campaign_id);
+    const c = h.prepare('SELECT campaign_id, slot_id, tenant_id, pricing, unit_price_fen, status, ad_class, compliance_ref FROM ad_campaign WHERE campaign_id = ?').get(o.campaign_id);
     if (!c) return { ok: false, code: 'CAMPAIGN_NOT_FOUND', msg: `活动 ${o.campaign_id} 不存在` };
+    // 租户隔离：别家的活动按“不存在”处理
+    if (o.tenant_id && c.tenant_id !== o.tenant_id) return { ok: false, code: 'CAMPAIGN_NOT_FOUND', msg: `活动 ${o.campaign_id} 不存在` };
+    // 发布闸门：非 VIRTUAL 且无凭证 → 拒绝计费（先拦，钱不进账，比事后追账便宜）
+    const gate = adPublishable(c);
+    if (!gate.publishable) return { ok: false, code: 'NOT_PUBLISHABLE', msg: `${gate.why}：${gate.note || ''}`.trim(), ad_class: gate.ad_class };
     const kind = o.kind === 'click' ? 'click' : 'impression';
     const billed = c.pricing === 'CPC' && kind === 'click' ? c.unit_price_fen : 0;
     try {
@@ -428,13 +457,19 @@ function adTrack(o) {
   });
 }
 
-function adAgg(day) {
-  return dbx.all(`SELECT slot_id, campaign_id, kind, COUNT(*) AS n FROM ad_event WHERE day = ? GROUP BY slot_id, campaign_id, kind`, day);
+function adAgg(day, tenantId) {
+  const sql = `SELECT e.slot_id, e.campaign_id, e.kind, COUNT(*) AS n FROM ad_event e
+    JOIN ad_campaign c ON c.campaign_id = e.campaign_id
+    WHERE e.day = ?${tenantId ? ' AND c.tenant_id = ?' : ''} GROUP BY e.slot_id, e.campaign_id, e.kind`;
+  return tenantId ? dbx.all(sql, day, tenantId) : dbx.all(sql, day);
 }
 
 /** 结算：按 活动计价 × 当日事件汇总；同一 (slot, day) 幂等覆盖 */
-function adSettle(slotId, day) {
+function adSettle(slotId, day, tenantId) {
   return inTx((h) => {
+    const s = h.prepare('SELECT slot_id, tenant_id FROM ad_slot WHERE slot_id = ?').get(slotId);
+    if (!s) return { ok: false, code: 'NOT_FOUND', msg: `广告位 ${slotId} 不存在` };
+    if (tenantId && s.tenant_id !== tenantId) return { ok: false, code: 'NOT_FOUND', msg: `广告位 ${slotId} 不存在` };
     const c = h.prepare("SELECT campaign_id, pricing, unit_price_fen FROM ad_campaign WHERE slot_id = ? AND status = 'on'").get(slotId);
     if (!c) return { ok: false, code: 'CAMPAIGN_NOT_FOUND', msg: `广告位 ${slotId} 无在投活动` };
     const imp = h.prepare("SELECT COUNT(*) AS c FROM ad_event WHERE slot_id = ? AND day = ? AND kind = 'impression'").get(slotId, day).c;
@@ -457,17 +492,156 @@ function adSettle(slotId, day) {
   });
 }
 
-function adSettlementList(day) {
-  return day
-    ? dbx.all('SELECT * FROM ad_settlement WHERE day = ? ORDER BY slot_id', day)
+function adSettlementList(day, tenantId) {
+  if (day) {
+    return tenantId
+      ? dbx.all(`SELECT a.* FROM ad_settlement a JOIN ad_slot s ON s.slot_id = a.slot_id WHERE a.day = ? AND s.tenant_id = ? ORDER BY a.slot_id`, day, tenantId)
+      : dbx.all('SELECT * FROM ad_settlement WHERE day = ? ORDER BY slot_id', day);
+  }
+  return tenantId
+    ? dbx.all(`SELECT a.* FROM ad_settlement a JOIN ad_slot s ON s.slot_id = a.slot_id WHERE s.tenant_id = ? ORDER BY a.day DESC, a.slot_id`, tenantId)
     : dbx.all('SELECT * FROM ad_settlement ORDER BY day DESC, slot_id');
 }
-function adEventCount(day) {
+function adEventCount(day, tenantId) {
   const d = day || utcDay();
-  const rows = dbx.all("SELECT kind, COUNT(*) AS c FROM ad_event WHERE day = ? GROUP BY kind", d);
+  const rows = tenantId
+    ? dbx.all(`SELECT e.kind, COUNT(*) AS c FROM ad_event e JOIN ad_campaign c ON c.campaign_id = e.campaign_id
+       WHERE e.day = ? AND c.tenant_id = ? GROUP BY e.kind`, d, tenantId)
+    : dbx.all("SELECT kind, COUNT(*) AS c FROM ad_event WHERE day = ? GROUP BY kind", d);
   const out = { impression: 0, click: 0 };
   for (const r of rows) out[r.kind] = r.c;
   return out;
+}
+
+/* ============================ 商户 / 出口 ============================ */
+
+const EXIT_COLS = `exit_id, tenant_id, merchant_id, device_id, player_id, scene_id, kind, actions,
+  client_req_id, status, exp_at, opened_at, closed_at, outcome, created_at`;
+
+function rowToExit(r) {
+  if (!r) return null;
+  let actions = [];
+  try { actions = JSON.parse(r.actions || '[]'); } catch (_) { actions = []; }
+  return {
+    exit_id: r.exit_id, tenant_id: r.tenant_id, merchant_id: r.merchant_id, device_id: r.device_id,
+    player_id: r.player_id, scene_id: r.scene_id, kind: r.kind, actions,
+    client_req_id: r.client_req_id, status: r.status, exp_at: r.exp_at,
+    opened_at: r.opened_at, closed_at: r.closed_at, outcome: r.outcome, created_at: r.created_at,
+  };
+}
+
+function merchantList(tenantId) {
+  const sql = 'SELECT merchant_id, tenant_id, name, status, callback_url, theme FROM merchant'
+    + (tenantId ? ' WHERE tenant_id = ?' : '') + ' ORDER BY merchant_id';
+  return tenantId ? dbx.all(sql, tenantId) : dbx.all(sql);
+}
+const merchantGet = (id) => dbx.get('SELECT merchant_id, tenant_id, name, status, callback_url, theme FROM merchant WHERE merchant_id = ?', id) || null;
+
+const EXIT_KINDS = ['shop', 'ad_gate', 'insurance_counter', 'invoice_desk'];
+const EXIT_ACTIONS = ['order', 'insure', 'ad', 'invoice'];
+
+/**
+ * 开出口：游戏侧说“他要走出这个场景了”，平台给一个一次性链接。
+ * 幂等键 = (device_id, client_req_id)；token 不落库，由 httpapi 用设备密钥现签现验。
+ */
+function createExit(o) {
+  return inTx((h) => {
+    const pre = h.prepare(`SELECT ${EXIT_COLS} FROM exit_session WHERE device_id = ? AND client_req_id = ?`)
+      .get(o.device_id, o.client_req_id);
+    if (pre) return { ok: true, code: 'OK_IDEMPOTENT', exit: rowToExit(pre) };
+
+    if (!o.tenant_id) abort('BAD_REQUEST', '出口必须归属租户');
+    const m = h.prepare('SELECT merchant_id, tenant_id, name, status FROM merchant WHERE merchant_id = ?').get(o.merchant_id);
+    if (!m || m.tenant_id !== o.tenant_id) abort('MERCHANT_NOT_FOUND', `商户 ${o.merchant_id} 不存在`);
+    if (m.status !== 'on') abort('MERCHANT_OFF', `商户 ${o.merchant_id} 已停用`);
+
+    const kind = EXIT_KINDS.includes(o.kind) ? o.kind : 'shop';
+    const acts = Array.isArray(o.actions) && o.actions.length
+      ? o.actions.filter((a) => EXIT_ACTIONS.includes(a))
+      : ['order', 'invoice'];
+    if (!o.player_id) abort('BAD_REQUEST', 'player_id 必填（付款账户）');
+    const ttl = Math.max(30, Math.min(Number(o.ttl_s) || 600, 3600));
+    const id = rid('EX_');
+    h.prepare(`INSERT INTO exit_session (${EXIT_COLS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      id, o.tenant_id, m.merchant_id, o.device_id, o.player_id, o.scene_id || null, kind,
+      JSON.stringify(acts), o.client_req_id, 'CREATED', nowS() + ttl, null, null, null, Date.now()
+    );
+    return {
+      ok: true, code: 'OK', ttl_s: ttl,
+      exit: rowToExit(h.prepare(`SELECT ${EXIT_COLS} FROM exit_session WHERE exit_id = ?`).get(id)),
+      merchant: { merchant_id: m.merchant_id, name: m.name },
+    };
+  });
+}
+
+const exitGet = (id) => rowToExit(dbx.get(`SELECT ${EXIT_COLS} FROM exit_session WHERE exit_id = ?`, id));
+
+/** 过期判定（读时兜底，不靠定时器）：过点且未结束就置 EXPIRED */
+function exitExpireIfNeeded(id) {
+  return inTx((h) => {
+    const r = h.prepare(`SELECT ${EXIT_COLS} FROM exit_session WHERE exit_id = ?`).get(id);
+    if (!r) return { ok: false, code: 'EXIT_NOT_FOUND' };
+    if ((r.status === 'CREATED' || r.status === 'OPENED') && r.exp_at <= nowS()) {
+      h.prepare("UPDATE exit_session SET status = 'EXPIRED', outcome = 'expired', closed_at = ? WHERE exit_id = ? AND status IN ('CREATED','OPENED')")
+        .run(Date.now(), id);
+      return { ok: true, code: 'OK', exit: rowToExit(h.prepare(`SELECT ${EXIT_COLS} FROM exit_session WHERE exit_id = ?`).get(id)) };
+    }
+    return { ok: true, code: 'OK', exit: rowToExit(r) };
+  });
+}
+
+/** 打开（第一次进门户）：CAS CREATED→OPENED，重复打开幂等 */
+function exitOpen(id) {
+  return inTx((h) => {
+    const r = h.prepare(`SELECT ${EXIT_COLS} FROM exit_session WHERE exit_id = ?`).get(id);
+    if (!r) return { ok: false, code: 'EXIT_NOT_FOUND' };
+    if (r.status === 'CREATED') {
+      h.prepare("UPDATE exit_session SET status = 'OPENED', opened_at = ? WHERE exit_id = ? AND status = 'CREATED'").run(Date.now(), id);
+      return { ok: true, code: 'OK', exit: rowToExit(h.prepare(`SELECT ${EXIT_COLS} FROM exit_session WHERE exit_id = ?`).get(id)) };
+    }
+    return { ok: true, code: r.status === 'OPENED' ? 'OK' : 'OK_NOOP', exit: rowToExit(r) };
+  });
+}
+
+/** 出口上的流水汇总（门户展示与回写都用它） */
+function exitAggregate(exitId) {
+  const flows = dbx.all(`SELECT ${FLOW_COLS} FROM orders WHERE exit_id = ? ORDER BY create_ts ASC, rowid ASC`, exitId).map(rowToFlow);
+  let total = 0, refunded = 0;
+  for (const f of flows) {
+    if (f.biz_step === 3) total += f.amount_fen;
+    if (f.biz_step === 9 && f.txn_result === 'refunded') refunded += f.amount_fen;
+  }
+  return { flows, count: flows.length, total_fen: total, refunded_fen: refunded, net_fen: total - refunded };
+}
+
+/**
+ * 关出口：有已支付流水 → COMPLETED(outcome=paid)，一笔没有 → ABANDONED。
+ * 重复关闭幂等；已 EXPIRED 的不再改写（过期就是过期，不追认成交）。
+ */
+function exitClose(id, outcome) {
+  return inTx((h) => {
+    const r = h.prepare(`SELECT ${EXIT_COLS} FROM exit_session WHERE exit_id = ?`).get(id);
+    if (!r) return { ok: false, code: 'EXIT_NOT_FOUND' };
+    if (r.status === 'COMPLETED' || r.status === 'ABANDONED' || r.status === 'EXPIRED') {
+      return { ok: true, code: 'OK_IDEMPOTENT', exit: rowToExit(r), agg: exitAggregate(id) };
+    }
+    const n = h.prepare('SELECT COUNT(*) AS c FROM orders WHERE exit_id = ? AND biz_step = 3').get(id).c;
+    const status = n > 0 ? 'COMPLETED' : 'ABANDONED';
+    const out = outcome || (n > 0 ? 'paid' : 'skipped');
+    h.prepare('UPDATE exit_session SET status = ?, outcome = ?, closed_at = ? WHERE exit_id = ? AND status IN (?,?)')
+      .run(status, out, Date.now(), id, 'CREATED', 'OPENED');
+    return {
+      ok: true, code: 'OK',
+      exit: rowToExit(h.prepare(`SELECT ${EXIT_COLS} FROM exit_session WHERE exit_id = ?`).get(id)),
+      agg: exitAggregate(id),
+    };
+  });
+}
+
+function exitList(tenantId, limit = 60) {
+  const sql = `SELECT ${EXIT_COLS} FROM exit_session` + (tenantId ? ' WHERE tenant_id = ?' : '')
+    + ' ORDER BY created_at DESC LIMIT ?';
+  return (tenantId ? dbx.all(sql, tenantId, limit) : dbx.all(sql, limit)).map(rowToExit);
 }
 
 /* ============================ 杂项 ============================ */
@@ -490,6 +664,8 @@ module.exports = {
   statAdd, statApply, statList,
   ledgerAnchor, ledgerRecords, ledgerOf, appendRecord,
   useNonce,
-  adSlotList, adCampaignList, adTrack, adAgg, adSettle, adSettlementList, adEventCount,
+  adSlotList, adSlotGet, adCampaignList, adCampaignGet, adPublishable,
+  adTrack, adAgg, adSettle, adSettlementList, adEventCount,
+  merchantList, merchantGet, createExit, exitGet, exitExpireIfNeeded, exitOpen, exitAggregate, exitClose, exitList,
   reset, dbStatus,
 };

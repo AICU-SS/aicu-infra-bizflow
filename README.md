@@ -64,7 +64,7 @@
 | 改数据库 schema | `mvp/migrations/*.sql` + `deploy/init.sql` + `mvp/README.md` | ⛔ CONTROL |
 | 改账本哈希字节布局 | Go: `internal/ledger/ledger.go`；Node: `mvp/lib/ledger-hash.js`；Python: `tools/t7_verify.py`（**三种语言同一份字节对拍参考**）+ `doc/🟣-聚合层/D67-云边感知可信通道-语义层与虚拟bus设计.md` + cane 仓 `fw/firmware/sseed/lightapp_witness.c` | ⛔ **必须三语言对拍一致**（T7 断裂点 #1） |
 | 改 Go 传输层（PG/Redis/MQTT） | `configs/config.yaml` + `deploy/docker-compose.yml` + `doc/🟠-business/P0设备鉴权链修复-H01-H02-H03-2026-12-04.md` | 🏷️ 参考（bizflow 是参考实现） |
-| 修 bug / 加测试 | Go: `go test ./...`（92 例全绿）；Node: `node mvp/tools/ledger-hash-test.js`（22 例全绿）；mvp 其他: `node mvp/tools/experiment.js` / `restart-check.js` / `concurrency-check.js` / `ad-check.js`（79 断言）+ `mvp/验证记录.md` | 🏷️ 参考 |
+| 修 bug / 加测试 | Go: `go test ./...`（92 例全绿）；Node mvp 汇总入口: `node mvp/tools/run_all.js`（10 套件 **343 断言全绿**：ledger-hash 22 / cane-parser 65 / hmac-verify 32 / reconcile-verdict 72 / ad-check 11 / restart-check 15 / concurrency-check 14 / game-cashier-check 26 / m1-check 47 / experiment 39）+ `mvp/验证记录.md` | 🏷️ 参考 |
 | 改对账举证口（Proof 包） | `doc/🟠-business/第二阶段轻量见证-云端哈希链校验与对账举证口协议草案.md` + `internal/service/reconcile.go` | ⛔ CONTROL（第二阶段规约） |
 | 改 `specs/aicu_witness_record.h` 相关 | 主仓修宪流程 | ⛔ **必须走主仓** |
 

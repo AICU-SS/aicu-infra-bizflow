@@ -49,7 +49,7 @@ bizflow-server/                 ← Git 仓根（本目录以 mvp/ 出现在仓�
    │  ├─ db.js                  SQLite 开库 / 迁移执行器 / 事务(BEGIN IMMEDIATE) / 索引物理开关 / 库结构自述
    │  ├─ store.js               业务仓储：下单、结算、退款、账本、nonce、统计、广告（全部事务化）
    │  ├─ statemachine.js        状态机（Pending=1 / Paid=2 / Done=3 / Abnormal=9）
-   │  └─ httpapi.js             /api/v1 路由 + HMAC 鉴权 + CORS
+   │  └─ httpapi.js             /api/v1 显式路由表（method/path/handler 查表分发）+ HMAC 鉴权 + CORS
    ├─ migrations/
    │  ├─ 001_init.sql           18 张表
    │  ├─ 002_indexes.sql        7 个唯一索引 + 5 个查询索引
@@ -61,10 +61,17 @@ bizflow-server/                 ← Git 仓根（本目录以 mvp/ 出现在仓�
    │  ├─ mall.js                商城 / 广告位两个视图的交互
    │  └─ demo/game.html         ★ 第三方接入示例（自包含，不引用操作台任何脚本）
    ├─ tools/
-   │  ├─ experiment.js          39 条断言（第一轮 29 条 + 本轮 10 条，缺陷/正确两态）
+   │  ├─ run_all.js             ★ 汇总入口：依次跑下面全部 10 个套件，逐项 PASS/FAIL + 总计，任一非零退出则汇总退出码 1
+   │  ├─ ledger-hash-test.js    账本哈希黄金向量对拍（22 条，纯逻辑，不起服务）
+   │  ├─ cane-parser-test.js    Cane payload 解析 + 封套映射（65 条，纯逻辑）
+   │  ├─ hmac-verify-test.js    HMAC 验签 + RecordsDigest（32 条，纯逻辑）
+   │  ├─ reconcile-verdict-test.js 对账三态判定 + Proof 构造（72 条，纯逻辑）
+   │  ├─ experiment.js          39 条断言（第一轮 29 条 + 本轮 10 条，缺陷/正确两态；需先起一台独立服务）
    │  ├─ restart-check.js       跨进程重启持久化（15 条断言）
    │  ├─ concurrency-check.js   跨进程并发正确性（14 条断言）
-   │  └─ ad-check.js            广告计费可核账（11 条断言）
+   │  ├─ ad-check.js            广告计费可核账（11 条断言）
+   │  ├─ game-cashier-check.js  M0 出口门户 / 租户隔离 / 广告闸门（26 条断言）
+   │  └─ m1-check.js            M1/M1.5 结账 / 广告预算 / 保单 / 外发占位（47 条断言）
    ├─ doc/协议与UI契约.md       第一轮语义来源/签名/WS + 第二轮 §9–13（存储·/api/v1·计费·UI）
    ├─ doc/screenshot-*.png     商城 / 广告位 / 接入示例 / 两态取证截图
    ├─ README.md（本文）
@@ -235,19 +242,31 @@ fetch(BASE + path, { method, body: raw, headers: { 'x-device': DEV, 'x-ts': ts, 
 ## 八、验证：怎么跑，跑出什么
 
 ```
-node tools\experiment.js        # 39 条断言（缺陷/正确两态），会先重置业务数据
-node tools\restart-check.js     # 15 条：跨进程重启持久化（独立库 data/restart-check.db，端口 8899）
-node tools\concurrency-check.js # 14 条：两个进程共用一库的并发正确性（data/concurrency-check.db，8897/8898）
-node tools\ad-check.js          # 11 条：广告计费可核账（data/ad-check.db，8896）
-node tools\game-cashier-check.js # 26 条：M0 游戏收银（租户隔离 / 出口门户 / 广告闸门，data/game-cashier-check.db，8895）
-node tools\m1-check.js          # 47 条：M1/M1.5 结账聚合 / 广告投放与预算 / 保险保单 / 门户结账 / 理赔出账与退保外发占位（data/m1-check.db，8894）
+node tools\run_all.js           # ★ 汇总入口：依次跑下面全部 10 个套件，全绿退出码 0，任一失败退出码 1
+
+# 也可以单跑某个套件：
+node tools\ledger-hash-test.js    # 22 条：账本哈希黄金向量对拍（纯逻辑，不起服务）
+node tools\cane-parser-test.js   # 65 条：Cane payload 解析 + 封套映射（纯逻辑）
+node tools\hmac-verify-test.js    # 32 条：HMAC 验签 + RecordsDigest（纯逻辑）
+node tools\reconcile-verdict-test.js # 72 条：对账三态判定 + Proof 构造（纯逻辑）
+node tools\experiment.js          # 39 条断言（缺陷/正确两态）；本身只连客户端，run_all 会先起一台独立服务（8890）
+node tools\restart-check.js       # 15 条：跨进程重启持久化（独立库 data/restart-check.db，端口 8899）
+node tools\concurrency-check.js   # 14 条：两个进程共用一库的并发正确性（data/concurrency-check.db，8897/8898）
+node tools\ad-check.js            # 11 条：广告计费可核账（data/ad-check.db，8896）
+node tools\game-cashier-check.js  # 26 条：M0 游戏收银（租户隔离 / 出口门户 / 广告闸门，data/game-cashier-check.db，8895）
+node tools\m1-check.js             # 47 条：M1/M1.5 结账聚合 / 广告投放与预算 / 保险保单 / 门户结账 / 理赔出账与退保外发占位（data/m1-check.db，8894）
 ```
 
-六个脚本都会把完整输出写到 `tools/*.log`，逐条给 expected / actual。
-最近一次实测汇总（本轮）：
+服务型脚本都会把完整输出写到 `tools/*.log`，逐条给 expected / actual；`run_all.js` 以各套件进程退出码为准判定 PASS/FAIL（0 = PASS，非零 = FAIL），断言数从输出容错解析，任一套件非零退出则汇总后以退出码 1 结束。
+
+最近一次实测汇总（本地实测，含本轮路由表重构后全量回归）：
 
 | 脚本 | 结果 | 说明 |
 |---|---|---|
+| `ledger-hash-test.js` | **PASS 22 / FAIL 0** | 账本哈希（bizflow + cane 双轨）黄金向量逐字节一致 |
+| `cane-parser-test.js` | **PASS 65 / FAIL 0** | 16B cane_txn_t 解码 → bizflow 封套；clock_trust 宽域守卫 |
+| `hmac-verify-test.js` | **PASS 32 / FAIL 0** | HMAC-SHA256 五字段签名 + H-03 RecordsDigest |
+| `reconcile-verdict-test.js` | **PASS 72 / FAIL 0** | buildProof 断链/stale/clockTrustBreak + decideVerdict 六 case |
 | `experiment.js` | **PASS 39 / FAIL 0** | 第一轮 29 条全部保留且通过，新增 10 条（S14–S22） |
 | `restart-check.js` | **PASS 15 / FAIL 0** | 杀进程 → 重启后余额/库存/订单/账本链尾/广告计数/结算额逐项一致，续链不断 |
 | `concurrency-check.js` | **PASS 14 / FAIL 0** | 库存 2 抢 8 单只成 2 单；6 次同键投递只 1 单；余额+已结算=初始 |
@@ -255,7 +274,7 @@ node tools\m1-check.js          # 47 条：M1/M1.5 结账聚合 / 广告投放�
 | `game-cashier-check.js` | **PASS 26 / FAIL 0** | 隔离 8 条（T2 看不到/改不了 T1 目录、账户、订单、广告位）；出口门户 13 条（开户/幂等/门户渲染/多笔成交/关闭失效/篡改 token/账本连续）；闸门 5 条（无凭证联盟活动拒计费且不进统计） |
 | `m1-check.js` | **PASS 47 / FAIL 0** | 结账 16 条（入车即占库/同款合并/移除回补/一次付款一条账本/重复付款不二次扣款/已付款不可取消/跨设备拦截/余额不足仍 OPEN）；广告投放 11 条（凭证闸门/pricing/广告位归属/重复 id/排期拦截/预算耗尽拦截/结算封顶）；保险 8 条（最低保费/按标的 600bp/投保幂等/保费独立账本/理赔只留痕不改钱/跨租户不可见）；门户结账 6 条（多件一次成交/重复 reqid 不扣款/空车拒绝/超额失败回补库存）；外发占位 6 条（适配器默认占位/理赔登记一条 CLAIM_SETTLE 且 PENDING/金额取保额上限/无 external_ref/退款登记 VOID_ON_REFUND/退保后保单仍 ACTIVE） |
 
-> 第一轮基线是 29 条全 PASS，本轮 39 条全 PASS，**没有低于基线**。
+> 合计 **343 条断言全绿**（22+65+32+72+11+15+14+26+47+39）。
 > 实验脚本只用 `/api/v1` 与 WS 调试协议操作真实服务，不做任何 mock。
 
 ---

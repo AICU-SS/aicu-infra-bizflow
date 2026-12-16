@@ -12,6 +12,10 @@
  *   购买动作在服务端落成「游戏侧代玩家下单」，所以游戏侧仍持有密钥、门户页零密钥。
  *
  * 广告闸门：ad_class=VIRTUAL 可发布；ALLIANCE / DIRECT 必须带 compliance_ref，否则拒绝计费。
+ *
+ * 路由组织（2026-12-16 小步重构）：分发不再用一长串 if/else，而是一张显式路由表——
+ *   每条目 { method, path, handler }，path 段里 `:name` 是路径参数；分发逻辑查表命中后调 handler。
+ *   门户（token 验签）与免签名只读口（health / meta）单独成表，主表统一过设备鉴权。
  */
 
 const crypto = require('crypto');
@@ -217,7 +221,34 @@ document.getElementById('close').addEventListener('click', function () {
 </script>`);
 }
 
-/* ============================== 路由 ============================== */
+/* ============================== 路由表 ============================== */
+
+/** 把 `:param` 形式的路径模式编译成正则；返回 { re, keys } */
+function compilePath(pattern) {
+  const segs = pattern.split('/').filter(Boolean);
+  const keys = [];
+  const re = ['^'];
+  for (const s of segs) {
+    if (s.startsWith(':')) {
+      keys.push(s.slice(1));
+      re.push('/([\\w-]+)');
+    } else {
+      re.push('/' + s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    }
+  }
+  re.push('$');
+  return { re: new RegExp(re.join('')), keys };
+}
+
+function matchEntry(entry, method, p) {
+  if (entry.method !== method) return null;
+  const compiled = entry.compiled || (entry.compiled = compilePath(entry.path));
+  const m = p.match(compiled.re);
+  if (!m) return null;
+  const params = {};
+  compiled.keys.forEach((k, i) => { params[k] = m[i + 1]; });
+  return params;
+}
 
 function createRouter(deps) {
   const { store, dbx, devices, getMode, log, buildLedgerRecord, onMutate } = deps;
@@ -309,131 +340,146 @@ function createRouter(deps) {
     return { ex, dev };
   }
 
-  async function route(req, res) {
-    const u = new URL(req.url, 'http://localhost');
-    const p = u.pathname;
-    if (req.method === 'OPTIONS') return json(res, 204, {});
-    const raw = req.method === 'POST' ? await readBody(req) : '';
-    let body = {};
-    if (raw) { try { body = JSON.parse(raw); } catch (_) { return json(res, 400, { ok: false, code: 'BAD_JSON', msg: '请求体不是 JSON' }); } }
-
-    /* ---------- 出口门户（免签，凭 token） ---------- */
-    let m;
-    if (req.method === 'GET' && (m = p.match(/^\/portal\/([A-Za-z0-9_.-]+)$/))) {
-      const v = verifyExit(m[1]);
-      if (!v) return html(res, 404, page('出口无效', '<div class="note"><p class="big">链接无效</p><p class="pd">token 校验失败：可能被篡改，或签发设备密钥已变更。</p></div>'));
-      const t = store.exitExpireIfNeeded(v.ex.exit_id);
-      const ex = t.exit || v.ex;
-      const merchant = store.merchantGet(ex.merchant_id);
-      if (ex.status === 'EXPIRED' || ex.status === 'COMPLETED' || ex.status === 'ABANDONED') {
-        return html(res, 200, deadPage(ex, merchant, '一次性链接：结束即失效，重开需游戏侧重新签发。', store.exitAggregate(ex.exit_id)));
-      }
-      store.exitOpen(ex.exit_id);
-      const fresh = store.exitGet(ex.exit_id) || ex;
-      if (fresh.status !== 'OPENED') {
-        return html(res, 200, deadPage(fresh, merchant, '出口状态已变化。', store.exitAggregate(fresh.exit_id)));
-      }
-      return html(res, 200, livePage(m[1], fresh, merchant || { name: '出口', theme: '' }, store.productList(fresh.tenant_id)));
-    }
-    if (req.method === 'POST' && (m = p.match(/^\/portal\/([A-Za-z0-9_.-]+)\/(buy|close|state|checkout)$/))) {
-      const v = verifyExit(m[1]);
-      if (!v) return json(res, 404, { ok: false, code: 'EXIT_NOT_FOUND' });
-      const t = store.exitExpireIfNeeded(v.ex.exit_id);
-      const ex = t.exit || v.ex;
-      if (m[2] === 'state') {
-        return json(res, 200, { ok: true, code: 'OK', data: { exit: store.exitGet(ex.exit_id), agg: store.exitAggregate(ex.exit_id), products: store.productList(ex.tenant_id) } });
-      }
-      if (ex.status !== 'OPENED' && ex.status !== 'CREATED') {
-        return json(res, 409, { ok: false, code: 'EXIT_CLOSED', msg: `出口已 ${ex.status}`, data: { exit: ex } });
-      }
-      if (m[2] === 'close') {
-        const r = store.exitClose(ex.exit_id, body.outcome);
-        log('ok', '出口', `关闭出口 ${ex.exit_id}：${r.exit.status} / 成交 ${r.agg.count} 笔 / ${r.agg.total_fen} 分`, 'OK');
-        onMutate();
-        return json(res, 200, { ok: true, code: r.code, data: { exit: r.exit, agg: r.agg } });
-      }
-      // checkout：一次结账 = 一个结账会话 + 一条账本记录（购物车聚合）
-      if (m[2] === 'checkout') {
-        if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
-        const items = Array.isArray(body.items) ? body.items.filter((x) => x && x.product_id) : [];
-        if (!items.length) return json(res, 400, { ok: false, code: 'CHECKOUT_EMPTY', msg: 'items 至少一件' });
-        const co = store.checkoutCreate({
-          client_req_id: body.client_req_id, device_id: ex.device_id, tenant_id: ex.tenant_id,
-          account_id: ex.player_id, exit_id: ex.exit_id,
-        });
-        if (!co.ok) return json(res, 409, { ok: false, code: co.code, msg: co.msg });
-        const coId = co.checkout.checkout_id;
-        if (co.code === 'OK_IDEMPOTENT' && co.checkout.status === 'PAID') {
-          return json(res, 200, { ok: true, code: 'OK_IDEMPOTENT', data: {
-            checkout: co.checkout, biz_flow_id: co.checkout.biz_flow_id, ledger: null,
-            note: '同一 client_req_id 已结过账，不重复扣款',
-          } });
+  /* ---------- 门户路由（免设备签名，凭一次性 token） ---------- */
+  const portalRoutes = [
+    {
+      method: 'GET',
+      compiled: (() => { const c = { re: /^\/portal\/([A-Za-z0-9_.-]+)$/, keys: ['token'] }; return c; })(),
+      handler(req, res, params, body, u) {
+        const v = verifyExit(params.token);
+        if (!v) return html(res, 404, page('出口无效', '<div class="note"><p class="big">链接无效</p><p class="pd">token 校验失败：可能被篡改，或签发设备密钥已变更。</p></div>'));
+        const t = store.exitExpireIfNeeded(v.ex.exit_id);
+        const ex = t.exit || v.ex;
+        const merchant = store.merchantGet(ex.merchant_id);
+        if (ex.status === 'EXPIRED' || ex.status === 'COMPLETED' || ex.status === 'ABANDONED') {
+          return html(res, 200, deadPage(ex, merchant, '一次性链接：结束即失效，重开需游戏侧重新签发。', store.exitAggregate(ex.exit_id)));
         }
-        for (const it of items) {
-          const a = store.checkoutAddItem({ checkout_id: coId, tenant_id: ex.tenant_id, product_id: it.product_id, qty: Math.max(1, Number(it.qty) || 1) });
-          if (!a.ok) {
-            store.checkoutCancel({ checkout_id: coId, tenant_id: ex.tenant_id });
-            return json(res, 409, { ok: false, code: a.code, msg: a.msg });
+        store.exitOpen(ex.exit_id);
+        const fresh = store.exitGet(ex.exit_id) || ex;
+        if (fresh.status !== 'OPENED') {
+          return html(res, 200, deadPage(fresh, merchant, '出口状态已变化。', store.exitAggregate(fresh.exit_id)));
+        }
+        return html(res, 200, livePage(params.token, fresh, merchant || { name: '出口', theme: '' }, store.productList(fresh.tenant_id)));
+      },
+    },
+    {
+      method: 'POST',
+      compiled: (() => { const c = { re: /^\/portal\/([A-Za-z0-9_.-]+)\/(buy|close|state|checkout)$/, keys: ['token', 'action'] }; return c; })(),
+      handler(req, res, params, body, u) {
+        const v = verifyExit(params.token);
+        if (!v) return json(res, 404, { ok: false, code: 'EXIT_NOT_FOUND' });
+        const t = store.exitExpireIfNeeded(v.ex.exit_id);
+        const ex = t.exit || v.ex;
+        const action = params.action;
+        if (action === 'state') {
+          return json(res, 200, { ok: true, code: 'OK', data: { exit: store.exitGet(ex.exit_id), agg: store.exitAggregate(ex.exit_id), products: store.productList(ex.tenant_id) } });
+        }
+        if (ex.status !== 'OPENED' && ex.status !== 'CREATED') {
+          return json(res, 409, { ok: false, code: 'EXIT_CLOSED', msg: `出口已 ${ex.status}`, data: { exit: ex } });
+        }
+        if (action === 'close') {
+          const r = store.exitClose(ex.exit_id, body.outcome);
+          log('ok', '出口', `关闭出口 ${ex.exit_id}：${r.exit.status} / 成交 ${r.agg.count} 笔 / ${r.agg.total_fen} 分`, 'OK');
+          onMutate();
+          return json(res, 200, { ok: true, code: r.code, data: { exit: r.exit, agg: r.agg } });
+        }
+        // checkout：一次结账 = 一个结账会话 + 一条账本记录（购物车聚合）
+        if (action === 'checkout') {
+          if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
+          const items = Array.isArray(body.items) ? body.items.filter((x) => x && x.product_id) : [];
+          if (!items.length) return json(res, 400, { ok: false, code: 'CHECKOUT_EMPTY', msg: 'items 至少一件' });
+          const co = store.checkoutCreate({
+            client_req_id: body.client_req_id, device_id: ex.device_id, tenant_id: ex.tenant_id,
+            account_id: ex.player_id, exit_id: ex.exit_id,
+          });
+          if (!co.ok) return json(res, 409, { ok: false, code: co.code, msg: co.msg });
+          const coId = co.checkout.checkout_id;
+          if (co.code === 'OK_IDEMPOTENT' && co.checkout.status === 'PAID') {
+            return json(res, 200, { ok: true, code: 'OK_IDEMPOTENT', data: {
+              checkout: co.checkout, biz_flow_id: co.checkout.biz_flow_id, ledger: null,
+              note: '同一 client_req_id 已结过账，不重复扣款',
+            } });
           }
+          for (const it of items) {
+            const a = store.checkoutAddItem({ checkout_id: coId, tenant_id: ex.tenant_id, product_id: it.product_id, qty: Math.max(1, Number(it.qty) || 1) });
+            if (!a.ok) {
+              store.checkoutCancel({ checkout_id: coId, tenant_id: ex.tenant_id });
+              return json(res, 409, { ok: false, code: a.code, msg: a.msg });
+            }
+          }
+          const pay = store.checkoutPay({ checkout_id: coId, tenant_id: ex.tenant_id }, { buildRecord: buildLedgerRecord });
+          if (!pay.ok) {
+            store.checkoutCancel({ checkout_id: coId, tenant_id: ex.tenant_id });
+            return json(res, 409, { ok: false, code: pay.code, msg: pay.msg });
+          }
+          log('ok', '出口', `出口 ${ex.exit_id} 结账 ${coId}：${pay.items.length} 种 / ${pay.checkout.amount_fen} 分 / 一条账本 seq=${pay.ledger ? pay.ledger.seq : '-'}`, 'OK');
+          onMutate();
+          return json(res, 200, { ok: true, code: pay.code, data: { checkout: pay.checkout, biz_flow_id: pay.biz_flow_id, ledger: pay.ledger || null } });
         }
-        const pay = store.checkoutPay({ checkout_id: coId, tenant_id: ex.tenant_id }, { buildRecord: buildLedgerRecord });
-        if (!pay.ok) {
-          store.checkoutCancel({ checkout_id: coId, tenant_id: ex.tenant_id });
-          return json(res, 409, { ok: false, code: pay.code, msg: pay.msg });
+        // buy：凭 token 代玩家下单 + 立刻结算（同一进程内两次事务，失败时订单留 pending 可重试）
+        if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
+        const qty = Math.max(1, Number(body.qty) || 1);
+        const c = store.createFlow({
+          client_req_id: body.client_req_id, device_id: ex.device_id, tenant_id: ex.tenant_id,
+          account_id: ex.player_id, product_id: body.product_id, qty,
+          amount_fen: 0, pay_type: 'wallet', operator: ex.exit_id, exit_id: ex.exit_id,
+        });
+        if (!c.ok) return json(res, 409, { ok: false, code: c.code, msg: c.msg });
+        const s = store.settleOrder(c.flow.biz_flow_id, { mode: getMode(), buildRecord: buildLedgerRecord });
+        if (!s.ok) {
+          log('warn', '出口', `出口 ${ex.exit_id} 结算失败 ${c.flow.biz_flow_id}：${s.code}`, s.code);
+          onMutate();
+          return json(res, 409, { ok: false, code: s.code, msg: s.msg || '结算失败', data: { order: store.getFlow(c.flow.biz_flow_id) } });
         }
-        log('ok', '出口', `出口 ${ex.exit_id} 结账 ${coId}：${pay.items.length} 种 / ${pay.checkout.amount_fen} 分 / 一条账本 seq=${pay.ledger ? pay.ledger.seq : '-'}`, 'OK');
+        log('ok', '出口', `出口 ${ex.exit_id} 成交 ${c.flow.biz_flow_id}：${c.flow.product_id}×${c.flow.qty} / ${c.flow.amount_fen} 分 / 账本 seq=${s.ledger ? s.ledger.seq : '-'}`, 'OK');
         onMutate();
-        return json(res, 200, { ok: true, code: pay.code, data: { checkout: pay.checkout, biz_flow_id: pay.biz_flow_id, ledger: pay.ledger || null } });
-      }
-      // buy：凭 token 代玩家下单 + 立刻结算（同一进程内两次事务，失败时订单留 pending 可重试）
-      if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
-      const qty = Math.max(1, Number(body.qty) || 1);
-      const c = store.createFlow({
-        client_req_id: body.client_req_id, device_id: ex.device_id, tenant_id: ex.tenant_id,
-        account_id: ex.player_id, product_id: body.product_id, qty,
-        amount_fen: 0, pay_type: 'wallet', operator: ex.exit_id, exit_id: ex.exit_id,
-      });
-      if (!c.ok) return json(res, 409, { ok: false, code: c.code, msg: c.msg });
-      const s = store.settleOrder(c.flow.biz_flow_id, { mode: getMode(), buildRecord: buildLedgerRecord });
-      if (!s.ok) {
-        log('warn', '出口', `出口 ${ex.exit_id} 结算失败 ${c.flow.biz_flow_id}：${s.code}`, s.code);
-        onMutate();
-        return json(res, 409, { ok: false, code: s.code, msg: s.msg || '结算失败', data: { order: store.getFlow(c.flow.biz_flow_id) } });
-      }
-      log('ok', '出口', `出口 ${ex.exit_id} 成交 ${c.flow.biz_flow_id}：${c.flow.product_id}×${c.flow.qty} / ${c.flow.amount_fen} 分 / 账本 seq=${s.ledger ? s.ledger.seq : '-'}`, 'OK');
-      onMutate();
-      return json(res, 200, { ok: true, code: s.code, data: { order: store.getFlow(c.flow.biz_flow_id), ledger: s.ledger || null } });
-    }
+        return json(res, 200, { ok: true, code: s.code, data: { order: store.getFlow(c.flow.biz_flow_id), ledger: s.ledger || null } });
+      },
+    },
+  ];
 
-    // 不需要签名：健康检查与库结构自述（只读，给排障用）
-    if (p === '/api/v1/health') {
-      return json(res, 200, { ok: true, db: dbx.DB_FILE, mode: getMode(), ts: Date.now() });
-    }
-    if (p === '/api/v1/meta/schema') {
-      return json(res, 200, { ok: true, code: 'OK', data: dbx.schemaReport() });
-    }
+  /* ---------- 免签名只读口（health / meta） ---------- */
+  const publicRoutes = [
+    {
+      method: 'GET',
+      compiled: compilePath('/api/v1/health'),
+      handler(req, res, params, body, u) {
+        return json(res, 200, { ok: true, db: dbx.DB_FILE, mode: getMode(), ts: Date.now() });
+      },
+    },
+    {
+      method: 'GET',
+      compiled: compilePath('/api/v1/meta/schema'),
+      handler(req, res, params, body, u) {
+        return json(res, 200, { ok: true, code: 'OK', data: dbx.schemaReport() });
+      },
+    },
+  ];
 
-    const a = auth(req, raw, p);
-    if (!a.ok) return json(res, 401, { ok: false, code: a.code, msg: a.msg });
-    const scene = { device: a.device, mode: getMode() };
-    const tenant = scene.device.tenant_id || null;
-
-    try {
-      /* ---------- 商户与出口（游戏服务端调用） ---------- */
-      if (req.method === 'GET' && p === '/api/v1/merchants') {
-        return json(res, 200, { ok: true, code: 'OK', data: { merchants: store.merchantList(tenant) } });
-      }
-      if (req.method === 'POST' && p === '/api/v1/exits') {
+  /* ---------- 主 API 路由（统一过设备鉴权） ---------- */
+  // handler 签名：(req, res, ctx, params, body, u)
+  //   ctx = { device, mode, tenant }；params 为路径参数；u 为解析后的 URL。
+  const apiRoutes = [
+    /* 商户与出口（游戏服务端调用） */
+    {
+      method: 'GET', path: '/api/v1/merchants',
+      handler(req, res, ctx, params, body, u) {
+        return json(res, 200, { ok: true, code: 'OK', data: { merchants: store.merchantList(ctx.tenant) } });
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/exits',
+      handler(req, res, ctx, params, body, u) {
         if (!body.merchant_id || !body.client_req_id || !body.player_id) {
           return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'merchant_id / client_req_id / player_id 必填' });
         }
         const r = store.createExit({
           merchant_id: body.merchant_id, client_req_id: body.client_req_id, player_id: body.player_id,
-          device_id: scene.device.id, tenant_id: tenant, scene_id: body.scene_id,
+          device_id: ctx.device.id, tenant_id: ctx.tenant, scene_id: body.scene_id,
           kind: body.kind, actions: body.actions, ttl_s: body.ttl_s,
         });
         if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
-        const dev = devices.find((d) => d.id === scene.device.id);
+        const dev = devices.find((d) => d.id === ctx.device.id);
         const token = r.exit && dev && dev.secret ? signExitToken(dev, r.exit) : null;
         const host = req.headers.host || '127.0.0.1';
         log('ok', '出口', `开出口 ${r.exit.exit_id}（商户 ${r.exit.merchant_id} / 玩者 ${r.exit.player_id} / ${r.exit.kind}）`, 'OK');
@@ -447,69 +493,93 @@ function createRouter(deps) {
             note: 'portal_url 一次性：出口关闭/过期后失效；token 不落库，丢失可用 GET /exits/{id} 重新取（M1）',
           },
         });
-      }
-      if (req.method === 'GET' && (m = p.match(/^\/api\/v1\/exits\/([\w-]+)$/))) {
-        const e = store.exitGet(m[1]);
-        if (!e || (tenant && e.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'EXIT_NOT_FOUND' });
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/exits/:id',
+      handler(req, res, ctx, params, body, u) {
+        const e = store.exitGet(params.id);
+        if (!e || (ctx.tenant && e.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'EXIT_NOT_FOUND' });
         return json(res, 200, { ok: true, code: 'OK', data: { exit: e, merchant: store.merchantGet(e.merchant_id), agg: store.exitAggregate(e.exit_id) } });
-      }
-      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/exits\/([\w-]+)\/close$/))) {
-        const e = store.exitGet(m[1]);
-        if (!e || (tenant && e.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'EXIT_NOT_FOUND' });
-        if (!scene.mode.H05 && e.device_id !== scene.device.id) {
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/exits/:id/close',
+      handler(req, res, ctx, params, body, u) {
+        const e = store.exitGet(params.id);
+        if (!e || (ctx.tenant && e.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'EXIT_NOT_FOUND' });
+        if (!ctx.mode.H05 && e.device_id !== ctx.device.id) {
           return json(res, 403, { ok: false, code: 'DEVICE_MISMATCH', msg: `出口由 ${e.device_id} 签发` });
         }
         const r = store.exitClose(e.exit_id, body.outcome);
         log('ok', '出口', `关闭出口 ${e.exit_id}：${r.exit.status}`, 'OK');
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { exit: r.exit, agg: r.agg } });
-      }
-      if (req.method === 'GET' && p === '/api/v1/exits') {
-        return json(res, 200, { ok: true, code: 'OK', data: { exits: store.exitList(tenant, 40) } });
-      }
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/exits',
+      handler(req, res, ctx, params, body, u) {
+        return json(res, 200, { ok: true, code: 'OK', data: { exits: store.exitList(ctx.tenant, 40) } });
+      },
+    },
 
-      /* ---------- 商城 ---------- */
-      if (req.method === 'GET' && p === '/api/v1/catalog') {
-        return json(res, 200, { ok: true, code: 'OK', data: { tenant_id: tenant, products: store.productList(tenant) } });
-      }
-      if (req.method === 'GET' && (m = p.match(/^\/api\/v1\/account\/([\w-]+)$/))) {
-        const acc = store.accountGet(m[1]);
-        if (!acc || (tenant && acc.tenant_id !== tenant)) {
+    /* 商城 */
+    {
+      method: 'GET', path: '/api/v1/catalog',
+      handler(req, res, ctx, params, body, u) {
+        return json(res, 200, { ok: true, code: 'OK', data: { tenant_id: ctx.tenant, products: store.productList(ctx.tenant) } });
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/account/:id',
+      handler(req, res, ctx, params, body, u) {
+        const acc = store.accountGet(params.id);
+        if (!acc || (ctx.tenant && acc.tenant_id !== ctx.tenant)) {
           return json(res, 404, { ok: false, code: 'ACCOUNT_NOT_FOUND' });
         }
-        return json(res, 200, { ok: true, code: 'OK', data: { account: acc, items: store.itemList(m[1]) } });
-      }
-      if (req.method === 'POST' && p === '/api/v1/orders') {
+        return json(res, 200, { ok: true, code: 'OK', data: { account: acc, items: store.itemList(params.id) } });
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/orders',
+      handler(req, res, ctx, params, body, u) {
         if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
         const accId = body.account_id || 'acc-player-1';
         const acc = store.accountGet(accId);
-        if (!acc || (tenant && acc.tenant_id !== tenant)) {
+        if (!acc || (ctx.tenant && acc.tenant_id !== ctx.tenant)) {
           return json(res, 404, { ok: false, code: 'ACCOUNT_NOT_FOUND', msg: `账户 ${accId} 不属于本租户` });
         }
         const r = store.createFlow({
-          client_req_id: body.client_req_id, device_id: scene.device.id, tenant_id: tenant,
+          client_req_id: body.client_req_id, device_id: ctx.device.id, tenant_id: ctx.tenant,
           account_id: accId, product_id: body.product_id,
           qty: Number(body.qty) || 1, amount_fen: 0, pay_type: body.pay_type || 'wx',
-          operator: body.operator || scene.device.id, exit_id: body.exit_id || null,
+          operator: body.operator || ctx.device.id, exit_id: body.exit_id || null,
         });
         if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
         log('ok', '商城', `下单 ${r.flow.biz_flow_id}：${r.flow.product_id}×${r.flow.qty} 金额 ${r.flow.amount_fen} 分（库存已在同一事务扣减）`, 'OK');
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { order: r.flow } });
-      }
-      if (req.method === 'GET' && (m = p.match(/^\/api\/v1\/orders\/([\w-]+)$/))) {
-        const o = store.getFlow(m[1]);
-        if (!o || (tenant && o.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'FLOW_NOT_FOUND' });
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/orders/:id',
+      handler(req, res, ctx, params, body, u) {
+        const o = store.getFlow(params.id);
+        if (!o || (ctx.tenant && o.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'FLOW_NOT_FOUND' });
         return json(res, 200, { ok: true, code: 'OK', data: { order: o } });
-      }
-      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/orders\/([\w-]+)\/pay$/))) {
-        const o = store.getFlow(m[1]);
-        if (!o || (tenant && o.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'FLOW_NOT_FOUND' });
-        if (!scene.mode.H05 && o.device_id !== scene.device.id) {
-          log('warn', '权限', `越权支付被拦截：订单属于 ${o.device_id}，请求设备 ${scene.device.id}`, 'DEVICE_MISMATCH');
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/orders/:id/pay',
+      handler(req, res, ctx, params, body, u) {
+        const o = store.getFlow(params.id);
+        if (!o || (ctx.tenant && o.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'FLOW_NOT_FOUND' });
+        if (!ctx.mode.H05 && o.device_id !== ctx.device.id) {
+          log('warn', '权限', `越权支付被拦截：订单属于 ${o.device_id}，请求设备 ${ctx.device.id}`, 'DEVICE_MISMATCH');
           return json(res, 403, { ok: false, code: 'DEVICE_MISMATCH', msg: `订单属于 ${o.device_id}` });
         }
-        const r = store.settleOrder(o.biz_flow_id, { mode: scene.mode, buildRecord: buildLedgerRecord });
+        const r = store.settleOrder(o.biz_flow_id, { mode: ctx.mode, buildRecord: buildLedgerRecord });
         if (!r.ok) {
           log('warn', '商城', `支付失败 ${o.biz_flow_id}：${r.code} ${r.msg || ''}`, r.code);
           return json(res, r.code === 'INSUFFICIENT_BALANCE' ? 409 : 400, { ok: false, code: r.code, msg: r.msg });
@@ -517,29 +587,35 @@ function createRouter(deps) {
         log('ok', '商城', `支付成功 ${o.biz_flow_id}：扣余额 ${o.amount_fen} 分 / 账本 seq=${r.ledger ? r.ledger.seq : '-'}（同一事务）`, 'OK');
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { order: store.getFlow(o.biz_flow_id), ledger: r.ledger || null } });
-      }
-      /* ---------- 入账（外部收支：营业款结转 / 初始资本注入） ---------- */
-      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/account\/([\w-]+)\/credit$/))) {
+      },
+    },
+    /* 入账（外部收支：营业款结转 / 初始资本注入） */
+    {
+      method: 'POST', path: '/api/v1/account/:id/credit',
+      handler(req, res, ctx, params, body, u) {
         if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
-        const acc = store.accountGet(m[1]);
-        if (!acc || (tenant && acc.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'ACCOUNT_NOT_FOUND' });
+        const acc = store.accountGet(params.id);
+        if (!acc || (ctx.tenant && acc.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'ACCOUNT_NOT_FOUND' });
         const r = store.creditAccount({
-          account_id: m[1], amount_fen: body.amount_fen, client_req_id: body.client_req_id,
-          reason: body.reason || '', device_id: scene.device.id,
+          account_id: params.id, amount_fen: body.amount_fen, client_req_id: body.client_req_id,
+          reason: body.reason || '', device_id: ctx.device.id,
         }, { buildRecord: buildLedgerRecord });
         if (!r.ok) return json(res, r.code === 'ACCOUNT_NOT_FOUND' ? 404 : 400, { ok: false, code: r.code, msg: r.msg });
-        log('ok', '入账', `${m[1]} +${r.credit.amount_fen} 分（${r.credit.reason || '无原因'}）→ 余额 ${r.balance_fen} 分` +
+        log('ok', '入账', `${params.id} +${r.credit.amount_fen} 分（${r.credit.reason || '无原因'}）→ 余额 ${r.balance_fen} 分` +
           (r.ledger ? ` / 账本 seq=${r.ledger.seq}` : '（幂等命中，未重复入账）'), r.code);
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: r });
-      }
-      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/orders\/([\w-]+)\/refund$/))) {
-        const o = store.getFlow(m[1]);
-        if (!o || (tenant && o.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'FLOW_NOT_FOUND' });
-        if (!scene.mode.H05 && o.device_id !== scene.device.id) {
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/orders/:id/refund',
+      handler: async (req, res, ctx, params, body, u) => {
+        const o = store.getFlow(params.id);
+        if (!o || (ctx.tenant && o.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'FLOW_NOT_FOUND' });
+        if (!ctx.mode.H05 && o.device_id !== ctx.device.id) {
           return json(res, 403, { ok: false, code: 'DEVICE_MISMATCH', msg: `订单属于 ${o.device_id}` });
         }
-        const r = store.refundOrder(o, { client_req_id: body.client_req_id, reason: body.reason, mode: scene.mode, buildRecord: buildLedgerRecord });
+        const r = store.refundOrder(o, { client_req_id: body.client_req_id, reason: body.reason, mode: ctx.mode, buildRecord: buildLedgerRecord });
         if (!r.ok) return json(res, 400, { ok: false, code: r.code, msg: r.msg });
         log('ok', '商城', `退款 ${o.biz_flow_id}：回补余额 ${o.amount_fen} 分、回补库存 ${o.qty}（同一事务）`, 'OK');
         // 退款联动退保：本系统只登记，交给适配器（默认占位）
@@ -559,100 +635,136 @@ function createRouter(deps) {
             void_on_refund: voidOnRefund,
           },
         });
-      }
+      },
+    },
 
-      /* ---------- 结账（购物车聚合） ---------- */
-      if (req.method === 'POST' && p === '/api/v1/checkouts') {
+    /* 结账（购物车聚合） */
+    {
+      method: 'POST', path: '/api/v1/checkouts',
+      handler(req, res, ctx, params, body, u) {
         if (!body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'client_req_id 必填' });
         const r = store.checkoutCreate({
-          client_req_id: body.client_req_id, device_id: scene.device.id, tenant_id: tenant,
+          client_req_id: body.client_req_id, device_id: ctx.device.id, tenant_id: ctx.tenant,
           account_id: body.account_id || 'acc-player-1', exit_id: body.exit_id || null,
         });
         if (!r.ok) return json(res, r.code === 'ACCOUNT_NOT_FOUND' ? 404 : 409, { ok: false, code: r.code, msg: r.msg });
         log('ok', '结账', `开结账会话 ${r.checkout.checkout_id}（账户 ${r.checkout.account_id}）`, r.code);
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout } });
-      }
-      if (req.method === 'GET' && p === '/api/v1/checkouts') {
-        return json(res, 200, { ok: true, code: 'OK', data: { checkouts: store.checkoutList(tenant, 40) } });
-      }
-      if (req.method === 'GET' && (m = p.match(/^\/api\/v1\/checkouts\/([\w-]+)$/))) {
-        const c = store.checkoutGet(m[1]);
-        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/checkouts',
+      handler(req, res, ctx, params, body, u) {
+        return json(res, 200, { ok: true, code: 'OK', data: { checkouts: store.checkoutList(ctx.tenant, 40) } });
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/checkouts/:id',
+      handler(req, res, ctx, params, body, u) {
+        const c = store.checkoutGet(params.id);
+        if (!c || (ctx.tenant && c.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
         return json(res, 200, { ok: true, code: 'OK', data: { checkout: c } });
-      }
-      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/checkouts\/([\w-]+)\/items\/(remove)$/))) {
-        const c = store.checkoutGet(m[1]);
-        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
-        const r = store.checkoutRemoveItem({ checkout_id: m[1], tenant_id: tenant, product_id: body.product_id });
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/checkouts/:id/items/remove',
+      handler(req, res, ctx, params, body, u) {
+        const c = store.checkoutGet(params.id);
+        if (!c || (ctx.tenant && c.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
+        const r = store.checkoutRemoveItem({ checkout_id: params.id, tenant_id: ctx.tenant, product_id: body.product_id });
         if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout } });
-      }
-      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/checkouts\/([\w-]+)\/items$/))) {
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/checkouts/:id/items',
+      handler(req, res, ctx, params, body, u) {
         if (!body.product_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'product_id 必填' });
-        const c = store.checkoutGet(m[1]);
-        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
-        const r = store.checkoutAddItem({ checkout_id: m[1], tenant_id: tenant, product_id: body.product_id, qty: body.qty });
+        const c = store.checkoutGet(params.id);
+        if (!c || (ctx.tenant && c.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
+        const r = store.checkoutAddItem({ checkout_id: params.id, tenant_id: ctx.tenant, product_id: body.product_id, qty: body.qty });
         if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
         log('ok', '结账', `入车 ${body.product_id}×${body.qty || 1} → ${r.checkout.checkout_id}（库存已占）`, 'OK');
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout } });
-      }
-      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/checkouts\/([\w-]+)\/pay$/))) {
-        const c = store.checkoutGet(m[1]);
-        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
-        if (!scene.mode.H05 && c.device_id !== scene.device.id) {
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/checkouts/:id/pay',
+      handler(req, res, ctx, params, body, u) {
+        const c = store.checkoutGet(params.id);
+        if (!c || (ctx.tenant && c.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
+        if (!ctx.mode.H05 && c.device_id !== ctx.device.id) {
           return json(res, 403, { ok: false, code: 'DEVICE_MISMATCH', msg: `会话由 ${c.device_id} 创建` });
         }
-        const r = store.checkoutPay({ checkout_id: m[1], tenant_id: tenant }, { buildRecord: buildLedgerRecord });
+        const r = store.checkoutPay({ checkout_id: params.id, tenant_id: ctx.tenant }, { buildRecord: buildLedgerRecord });
         if (!r.ok) return json(res, r.code === 'INSUFFICIENT_BALANCE' ? 409 : 400, { ok: false, code: r.code, msg: r.msg });
         if (r.code === 'OK_IDEMPOTENT') {
-          log('info', '结账', `会话 ${m[1]} 已付过款，本次不重复扣款`, r.code);
+          log('info', '结账', `会话 ${params.id} 已付过款，本次不重复扣款`, r.code);
           return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout, biz_flow_id: r.biz_flow_id, ledger: null } });
         }
-        log('ok', '结账', `付款 ${m[1]}：${(r.items || []).length} 种 / 合计 ${r.checkout.amount_fen} 分 / 一条账本 seq=${r.ledger ? r.ledger.seq : '-'}`, 'OK');
+        log('ok', '结账', `付款 ${params.id}：${(r.items || []).length} 种 / 合计 ${r.checkout.amount_fen} 分 / 一条账本 seq=${r.ledger ? r.ledger.seq : '-'}`, 'OK');
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout, biz_flow_id: r.biz_flow_id, ledger: r.ledger || null } });
-      }
-      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/checkouts\/([\w-]+)\/cancel$/))) {
-        const c = store.checkoutGet(m[1]);
-        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
-        const r = store.checkoutCancel({ checkout_id: m[1], tenant_id: tenant });
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/checkouts/:id/cancel',
+      handler(req, res, ctx, params, body, u) {
+        const c = store.checkoutGet(params.id);
+        if (!c || (ctx.tenant && c.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'CHECKOUT_NOT_FOUND' });
+        const r = store.checkoutCancel({ checkout_id: params.id, tenant_id: ctx.tenant });
         if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
-        log('ok', '结账', `取消会话 ${m[1]}（库存已回补）`, r.code);
+        log('ok', '结账', `取消会话 ${params.id}（库存已回补）`, r.code);
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { checkout: r.checkout } });
-      }
+      },
+    },
 
-      /* ---------- 保险 ---------- */
-      if (req.method === 'GET' && p === '/api/v1/insurance/products') {
-        return json(res, 200, { ok: true, code: 'OK', data: { products: store.insProductList(tenant) } });
-      }
-      if (req.method === 'POST' && p === '/api/v1/policies') {
+    /* 保险 */
+    {
+      method: 'GET', path: '/api/v1/insurance/products',
+      handler(req, res, ctx, params, body, u) {
+        return json(res, 200, { ok: true, code: 'OK', data: { products: store.insProductList(ctx.tenant) } });
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/policies',
+      handler(req, res, ctx, params, body, u) {
         if (!body.ins_id || !body.client_req_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'ins_id / client_req_id 必填' });
         const r = store.policyBuy({
           ins_id: body.ins_id, account_id: body.account_id || 'acc-player-1', client_req_id: body.client_req_id,
           biz_flow_id: body.biz_flow_id || null, exit_id: body.exit_id || null,
-          device_id: scene.device.id, tenant_id: tenant,
+          device_id: ctx.device.id, tenant_id: ctx.tenant,
         }, { buildRecord: buildLedgerRecord });
         if (!r.ok) return json(res, r.code === 'INSUFFICIENT_BALANCE' ? 409 : 400, { ok: false, code: r.code, msg: r.msg });
         log('ok', '保险', `投保 ${r.policy.policy_id}：保费 ${r.premium_fen} 分（标的 ${r.base_fen} 分）/ 账本 seq=${r.ledger ? r.ledger.seq : '-'}`, 'OK');
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: { policy: r.policy, premium_fen: r.premium_fen, base_fen: r.base_fen, ledger: r.ledger || null } });
-      }
-      if (req.method === 'GET' && p === '/api/v1/policies') {
-        return json(res, 200, { ok: true, code: 'OK', data: { policies: store.policyList(tenant, 40) } });
-      }
-      if (req.method === 'GET' && (m = p.match(/^\/api\/v1\/policies\/([\w-]+)$/))) {
-        const po = store.policyGet(m[1]);
-        if (!po || (tenant && po.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'POLICY_NOT_FOUND' });
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/policies',
+      handler(req, res, ctx, params, body, u) {
+        return json(res, 200, { ok: true, code: 'OK', data: { policies: store.policyList(ctx.tenant, 40) } });
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/policies/:id',
+      handler(req, res, ctx, params, body, u) {
+        const po = store.policyGet(params.id);
+        if (!po || (ctx.tenant && po.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'POLICY_NOT_FOUND' });
         return json(res, 200, { ok: true, code: 'OK', data: { policy: po } });
-      }
-      if (req.method === 'POST' && (m = p.match(/^\/api\/v1\/policies\/([\w-]+)\/claim$/))) {
-        const po = store.policyGet(m[1]);
-        if (!po || (tenant && po.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'POLICY_NOT_FOUND' });
-        const r = store.policyClaim({ policy_id: m[1], tenant_id: tenant, reason: body.reason, evidence_ref: body.evidence_ref, device_id: scene.device.id, client_req_id: body.client_req_id });
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/policies/:id/claim',
+      handler: async (req, res, ctx, params, body, u) => {
+        const po = store.policyGet(params.id);
+        if (!po || (ctx.tenant && po.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'POLICY_NOT_FOUND' });
+        const r = store.policyClaim({ policy_id: params.id, tenant_id: ctx.tenant, reason: body.reason, evidence_ref: body.evidence_ref, device_id: ctx.device.id, client_req_id: body.client_req_id });
         if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
         const settled = r.outbox_id
           ? await dispatchSettleClaim({
@@ -661,87 +773,149 @@ function createRouter(deps) {
             outbox_id: r.outbox_id, reason: body.reason,
           })
           : null;
-        log('warn', '保险', `理赔受理 ${m[1]}：${body.reason || '无原因'}（赔付出账 ${settled ? settled.status : '-'}，适配器 ${settled ? settled.adapter : '-'}）`, r.code);
+        log('warn', '保险', `理赔受理 ${params.id}：${body.reason || '无原因'}（赔付出账 ${settled ? settled.status : '-'}，适配器 ${settled ? settled.adapter : '-'}）`, r.code);
         onMutate();
         return json(res, 200, {
           ok: true, code: r.code,
           data: { policy: r.policy, outbox_id: r.outbox_id || null, claim_settlement: settled, note: settled ? settled.note : '已留痕' },
         });
-      }
-      if (req.method === 'GET' && p === '/api/v1/insurance/adapter') {
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/insurance/adapter',
+      handler(req, res, ctx, params, body, u) {
         return json(res, 200, { ok: true, code: 'OK', data: adapter.describeAdapter() });
-      }
-      if (req.method === 'GET' && p === '/api/v1/insurance/outbox') {
-        return json(res, 200, { ok: true, code: 'OK', data: { outbox: store.outboxList(tenant, 50) } });
-      }
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/insurance/outbox',
+      handler(req, res, ctx, params, body, u) {
+        return json(res, 200, { ok: true, code: 'OK', data: { outbox: store.outboxList(ctx.tenant, 50) } });
+      },
+    },
 
-      /* ---------- 广告 ---------- */
-      if (req.method === 'POST' && p === '/api/v1/ad/campaigns') {
+    /* 广告 */
+    {
+      method: 'POST', path: '/api/v1/ad/campaigns',
+      handler(req, res, ctx, params, body, u) {
         if (!body.slot_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'slot_id 必填' });
         const r = store.adCampaignCreate({
           slot_id: body.slot_id, name: body.name, pricing: body.pricing, unit_price_fen: body.unit_price_fen,
           budget_fen: body.budget_fen, start_day: body.start_day, end_day: body.end_day,
           ad_class: body.ad_class, compliance_ref: body.compliance_ref,
-          campaign_id: body.campaign_id, tenant_id: tenant,
+          campaign_id: body.campaign_id, tenant_id: ctx.tenant,
         });
         if (!r.ok) return json(res, 409, { ok: false, code: r.code, msg: r.msg });
         log('ok', '广告', `新建活动 ${r.campaign.campaign_id}（${r.campaign.pricing} ${r.campaign.unit_price_fen} 分 / ${r.campaign.ad_class}` +
           `${r.campaign.budget_fen ? ' / 预算 ' + r.campaign.budget_fen + ' 分' : ''}）`, 'OK');
         onMutate();
         return json(res, 200, { ok: true, code: 'OK', data: r });
-      }
-      if (req.method === 'GET' && p === '/api/v1/ad/campaigns') {
-        return json(res, 200, { ok: true, code: 'OK', data: { campaigns: store.adCampaignList(tenant) } });
-      }
-      if (req.method === 'GET' && p === '/api/v1/ad/slots') {
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/ad/campaigns',
+      handler(req, res, ctx, params, body, u) {
+        return json(res, 200, { ok: true, code: 'OK', data: { campaigns: store.adCampaignList(ctx.tenant) } });
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/ad/slots',
+      handler(req, res, ctx, params, body, u) {
         return json(res, 200, { ok: true, code: 'OK', data: {
-          tenant_id: tenant, slots: store.adSlotList(tenant),
-          today: store.adEventCount(null, tenant), settlements: store.adSettlementList(null, tenant),
+          tenant_id: ctx.tenant, slots: store.adSlotList(ctx.tenant),
+          today: store.adEventCount(null, ctx.tenant), settlements: store.adSettlementList(null, ctx.tenant),
         } });
-      }
-      if (req.method === 'GET' && (m = p.match(/^\/api\/v1\/ad\/publishable\/([\w-]+)$/))) {
-        const c = store.adCampaignGet(m[1]);
-        if (!c || (tenant && c.tenant_id !== tenant)) return json(res, 404, { ok: false, code: 'CAMPAIGN_NOT_FOUND' });
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/ad/publishable/:id',
+      handler(req, res, ctx, params, body, u) {
+        const c = store.adCampaignGet(params.id);
+        if (!c || (ctx.tenant && c.tenant_id !== ctx.tenant)) return json(res, 404, { ok: false, code: 'CAMPAIGN_NOT_FOUND' });
         const g = store.adPublishable(c);
         return json(res, 200, { ok: true, code: 'OK', data: {
           campaign_id: c.campaign_id, ad_class: c.ad_class || 'VIRTUAL',
           publishable: g.publishable, why: g.why, note: g.note || '',
           owner: '广告主/联盟（平台只做记账与闸门，不代替广告合规责任）',
         } });
-      }
-      if (req.method === 'POST' && p === '/api/v1/ad/events') {
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/ad/events',
+      handler(req, res, ctx, params, body, u) {
         const miss = ['event_id', 'client_req_id', 'campaign_id', 'kind'].filter((k) => !body[k]);
         if (miss.length) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: `缺字段：${miss.join(',')}` });
-        const r = store.adTrack({ ...body, tenant_id: tenant });
+        const r = store.adTrack({ ...body, tenant_id: ctx.tenant });
         if (!r.ok) return json(res, 400, { ok: false, code: r.code, msg: r.msg });
         log(r.code === 'DUPLICATE_EVENT' ? 'info' : 'ok', '广告',
           r.code === 'DUPLICATE_EVENT' ? `事件 ${body.event_id} 重复上报，不重复计费` : `记录 ${r.kind}：${body.event_id}（活动 ${body.campaign_id}）`,
           r.code);
         onMutate();
         return json(res, 200, { ok: true, code: r.code, data: r });
-      }
-      if (req.method === 'GET' && p === '/api/v1/ad/stats') {
+      },
+    },
+    {
+      method: 'GET', path: '/api/v1/ad/stats',
+      handler(req, res, ctx, params, body, u) {
         const day = u.searchParams.get('day') || store.utcDay();
         return json(res, 200, { ok: true, code: 'OK', data: {
-          day, tenant_id: tenant, counts: store.adEventCount(day, tenant), settlements: store.adSettlementList(day, tenant),
+          day, tenant_id: ctx.tenant, counts: store.adEventCount(day, ctx.tenant), settlements: store.adSettlementList(day, ctx.tenant),
         } });
-      }
-      if (req.method === 'POST' && p === '/api/v1/ad/settle') {
+      },
+    },
+    {
+      method: 'POST', path: '/api/v1/ad/settle',
+      handler(req, res, ctx, params, body, u) {
         const day = body.day || store.utcDay();
         if (!body.slot_id) return json(res, 400, { ok: false, code: 'BAD_REQUEST', msg: 'slot_id 必填' });
-        const r = store.adSettle(body.slot_id, day, tenant, body.campaign_id || null);
+        const r = store.adSettle(body.slot_id, day, ctx.tenant, body.campaign_id || null);
         if (!r.ok) return json(res, 400, { ok: false, code: r.code, msg: r.msg });
         log('ok', '广告', `结算 ${body.slot_id} / ${day}：${r.settlement.basis}`, 'OK');
         onMutate();
         return json(res, 200, { ok: true, code: 'OK', data: r.settlement });
-      }
+      },
+    },
 
-      /* ---------- 账本 ---------- */
-      if (req.method === 'GET' && (m = p.match(/^\/api\/v1\/ledger\/([\w-]+)$/))) {
-        const L = store.ledgerOf(m[1], 100);
+    /* 账本 */
+    {
+      method: 'GET', path: '/api/v1/ledger/:id',
+      handler(req, res, ctx, params, body, u) {
+        const L = store.ledgerOf(params.id, 100);
         return json(res, 200, { ok: true, code: 'OK', data: L });
-      }
+      },
+    },
+  ];
 
+  async function route(req, res) {
+    const u = new URL(req.url, 'http://localhost');
+    const p = u.pathname;
+    if (req.method === 'OPTIONS') return json(res, 204, {});
+    const raw = req.method === 'POST' ? await readBody(req) : '';
+    let body = {};
+    if (raw) { try { body = JSON.parse(raw); } catch (_) { return json(res, 400, { ok: false, code: 'BAD_JSON', msg: '请求体不是 JSON' }); } }
+
+    /* ---------- 出口门户（免签，凭 token） ---------- */
+    for (const entry of portalRoutes) {
+      const params = matchEntry(entry, req.method, p);
+      if (params) return entry.handler(req, res, params, body, u);
+    }
+
+    /* ---------- 不需要签名：健康检查与库结构自述（只读，给排障用） ---------- */
+    for (const entry of publicRoutes) {
+      const params = matchEntry(entry, req.method, p);
+      if (params) return entry.handler(req, res, params, body, u);
+    }
+
+    const a = auth(req, raw, p);
+    if (!a.ok) return json(res, 401, { ok: false, code: a.code, msg: a.msg });
+    const mode = getMode();
+    const ctx = { device: a.device, mode, tenant: a.device.tenant_id || null };
+
+    try {
+      for (const entry of apiRoutes) {
+        const params = matchEntry(entry, req.method, p);
+        if (params) return await entry.handler(req, res, ctx, params, body, u);
+      }
       return json(res, 404, { ok: false, code: 'NOT_FOUND', msg: `未知接口 ${req.method} ${p}` });
     } catch (e) {
       log('warn', '接口', `HTTP 接口异常 ${p}：${e.message}`, 'HTTP_ERROR');

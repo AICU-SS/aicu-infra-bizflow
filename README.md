@@ -21,14 +21,14 @@
 
 | 文件 | 卡在哪 | knowledge/I-项目专题/BZ-bizflow-server |
 |---|---|---|
-| `internal/id/snowflake.go` | 雪花 ID 时钟回拨怎么处理？ | [BZ-ID01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-ID01-雪花算法与时钟回拨.md) |
-| `internal/handler/reconcile.go` + `service/mqtt.go` | HMAC 签名怎么防重放？nonce 怎么设计？Redis 挂了怎么办？ | [BZ-SEC01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-SEC01-HMAC与重放攻击防护.md) |
-| `cmd/e2e` 重发相同 client_req_id | 幂等键为什么要双层（client_req_id + nonce）？ | [BZ-IDEM01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-IDEM01-幂等性与双层幂等键.md) |
-| `service/mqtt.go` | MQTT at-least-once 投递 → 怎么消重？confirm/status/abnormal 三 topic 怎么分工？ | [BZ-MQTT01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-MQTT01-MQTT服务质量与重复投递.md) |
-| `service/hook.go` + `service/cashier.go` | `work_order` 钩子链为什么"旁路不阻断主链路"？ | [BZ-HOOK01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-HOOK01-主链路与旁路钩子的边界.md) |
-| `service/hook.go` statHook | `stat_summary_tenant`（当前态）+ `trace_flow`（时点快照）为什么拆两张表？ | [BZ-TEMP01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-TEMP01-时点快照与当前态的双表拆分.md) |
-| `middleware/tenant.go` + `router/router.go` | tenant_set 为什么在 service 层读、middleware 层只是注入？ | [BZ-TENANT01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-TENANT01-多租户隔离与RBAC.md) |
-| `service/ledger_repo.go` + `ledger_ingest.go` | 断链异常工单为什么要**独立事务**补写（不能跟主事务一起回滚）？ | [BZ-TXN01](../../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-TXN01-数据库事务与隔离级别.md) |
+| `internal/id/snowflake.go` | 雪花 ID 时钟回拨怎么处理？ | [BZ-ID01](../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-ID01-雪花算法与时钟回拨.md) |
+| `internal/handler/reconcile.go` + `service/mqtt.go` | HMAC 签名怎么防重放？nonce 怎么设计？Redis 挂了怎么办？ | [BZ-SEC01](../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-SEC01-HMAC与重放攻击防护.md) |
+| `cmd/e2e` 重发相同 client_req_id | 幂等键为什么要双层（client_req_id + nonce）？ | [BZ-IDEM01](../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-IDEM01-幂等性与双层幂等键.md) |
+| `service/mqtt.go` | MQTT at-least-once 投递 → 怎么消重？confirm/status/abnormal 三 topic 怎么分工？ | [BZ-MQTT01](../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-MQTT01-MQTT服务质量与重复投递.md) |
+| `service/hook.go` + `service/cashier.go` | `work_order` 钩子链为什么"旁路不阻断主链路"？ | [BZ-HOOK01](../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-HOOK01-主链路与旁路钩子的边界.md) |
+| `service/hook.go` statHook | `stat_summary_tenant`（当前态）+ `trace_flow`（时点快照）为什么拆两张表？ | [BZ-TEMP01](../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-TEMP01-时点快照与当前态的双表拆分.md) |
+| `middleware/tenant.go` + `router/router.go` | tenant_set 为什么在 service 层读、middleware 层只是注入？ | [BZ-TENANT01](../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-TENANT01-多租户隔离与RBAC.md) |
+| `service/ledger_repo.go` + `ledger_ingest.go` | 断链异常工单为什么要**独立事务**补写（不能跟主事务一起回滚）？ | [BZ-TXN01](../../aicu-ss/knowledge/I-项目专题/BZ-bizflow-server/BZ-TXN01-数据库事务与隔离级别.md) |
 
 ### 判决层盲点（通用控制理论）
 
@@ -64,7 +64,7 @@
 | 改数据库 schema | `mvp/migrations/*.sql` + `deploy/init.sql` + `mvp/README.md` | ⛔ CONTROL |
 | 改账本哈希字节布局 | Go: `internal/ledger/ledger.go`；Node: `mvp/lib/ledger-hash.js`；Python: `tools/t7_verify.py`（**三种语言同一份字节对拍参考**）+ `doc/🟣-聚合层/D67-云边感知可信通道-语义层与虚拟bus设计.md` + cane 仓 `fw/firmware/sseed/lightapp_witness.c` | ⛔ **必须三语言对拍一致**（T7 断裂点 #1） |
 | 改 Go 传输层（PG/Redis/MQTT） | `configs/config.yaml` + `deploy/docker-compose.yml` + `doc/🟠-business/P0设备鉴权链修复-H01-H02-H03-2026-12-04.md` | 🏷️ 参考（bizflow 是参考实现） |
-| 修 bug / 加测试 | Go: `go test ./...`（92 例全绿）；Node mvp 汇总入口: `node mvp/tools/run_all.js`（10 套件 **343 断言全绿**：ledger-hash 22 / cane-parser 65 / hmac-verify 32 / reconcile-verdict 72 / ad-check 11 / restart-check 15 / concurrency-check 14 / game-cashier-check 26 / m1-check 47 / experiment 39）+ `mvp/验证记录.md` | 🏷️ 参考 |
+| 修 bug / 加测试 | Go: `go test ./...`（8 个测试包 **96 例顶层测试函数全绿**，另含 7 个子测试；2026-12-17 本机 go1.27.5 实测）；Node mvp 汇总入口: `node mvp/tools/run_all.js`（10 套件 **343 断言全绿**：ledger-hash 22 / cane-parser 65 / hmac-verify 32 / reconcile-verdict 72 / ad-check 11 / restart-check 15 / concurrency-check 14 / game-cashier-check 26 / m1-check 47 / experiment 39）+ `mvp/验证记录.md` | 🏷️ 参考 |
 | 改对账举证口（Proof 包） | `doc/🟠-business/第二阶段轻量见证-云端哈希链校验与对账举证口协议草案.md` + `internal/service/reconcile.go` | ⛔ CONTROL（第二阶段规约） |
 | 改 `specs/aicu_witness_record.h` 相关 | 主仓修宪流程 | ⛔ **必须走主仓** |
 

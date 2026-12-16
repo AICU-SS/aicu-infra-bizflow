@@ -68,6 +68,8 @@
 | T16 | **三层分级离线收款（无网收费）契约 + 知识库归档**（数币双离线 / 交通卡 / ETC 后付；储蓄卡、二维码、在线支付只占位） | 豆包（用户指派）/ 用户拍板 | 📄 契约已定（2026-12-15）+ 第 9 条验收断言（结果可听化）；**云端代码 M3 仍未开工** |
 | T17 | **mvp 两项优化：run_all 汇总入口 + httpapi 路由显式表重构** | doubao-subagent-bizflow | ✅ 已完成（2026-12-16） | ① 新增 `mvp/tools/run_all.js`：显式登记并依次跑 10 个套件（4 纯逻辑单测 + 5 自起服务检查 + experiment 需先起独立服务 8890），逐项 PASS/FAIL + 总计，任一非零退出则汇总退出码 1；容错解析各套件不同格式的断言计数。② `mvp/lib/httpapi.js` 由一长串 if/else 分发重构为三张显式路由表（门户 token 验签 / 免签名只读 / 主 API 设备鉴权），条目 `{ method, path, handler }`，`:param` 路径参数编译成正则查表；行为、返回码与响应形状保持等价。**实测**：`node tools/run_all.js` **343 条断言全绿**（22+65+32+72+11+15+14+26+47+39），退出码 0；临时失败套件验证过非零退出（脚本与临时条目已删，仓内无脏文件）。**回灌**：`mvp/README.md`（目录结构 / §八 用法与汇总表 / 合计口径）、本文件 §3/§6。**边界**：未改 Go 后端、未改 specs、未改主仓 knowledge；零新增 npm 依赖 | 用户原话："我们要做到双离线的功能接口，做成三层的分级方案……暂时不做储蓄卡，二维码，传统要网的支付我们只占位"。产出两处：① 方案新增 **§14 三层分级离线收款（M3 契约）**——分级判据表（价值从谁账上离开 / 窗口风险谁担 / 靠什么收敛）、`offline_policy` / `offline_voucher` / `offline_batch` 三表设计、`GET /offline/policy` + `POST /offline/batches` + `GET /offline/batches` + `GET /offline/vouchers` + `GET /acquirer/adapter` 五接口、三段回执状态机（ACCEPTED→VERIFIED/REJECTED/EXCEPTION）、三层校验差异、占位清单（`DEBIT_CARD`/`QR_*`/`ONLINE_PSP` → `NOT_ENABLED`）、与 SDK `BATCH_START/END/ACK` + `RESULT_CODE` + `BALANCE_FEN` 的字段映射、责任边界与 M3 验收断言、诚实边界（APDU 真机层不做）；② 主仓知识库新增 `knowledge/G-行业参考与竞品地图/G13-离线收款的三层分级与两类先例.md`（三层判据、上海交通卡刷出租车实证与"瓶颈在受理端"的归因、ETC 记账卡先例与"必须两方签约"的推导、6 条常见误区、自测题与答案）。**关键结论**：三层共用一套凭证+补记+回执，只分叉 `instrument` 与 `settlement_mode`；`ETC` 是离线记账非离线扣款；未收敛不算已收；补记接口不能验 `±300s` 时间窗。**回灌**：`knowledge/README.md`（篇数 225→238 实测口径 + 分区计数重算 + G13 入索引）、`doc/README.md`、根 `README.md`、`mvp/README.md` §九。**未动代码、未改 specs** |
 
+| T18 | **实机 go test 复核 + lint_docs 存量低风险修补** | doubao-subagent-bizflow | ✅ 已完成（2026-12-17） | ① msys2 go1.27.5 实跑 `go test ./...`：8 个测试包 **96 例顶层测试函数全绿**（另含 7 个子测试），0 FAIL，退出码 0；无红需修。② lint_docs（`python aicu-ss/scripts/lint_docs.py --only aicu-infra/bizflow`）存量：LINK_BROKEN 9→1、REF_MISSING 9→8；修补 README 8 条主仓 knowledge 相对链接（多一级 `../`，目标均核实存在）+ 游戏收银方案里一处 `…` 缩写的同目录草案路径补全。遗留 10 项见 §6 记录（跨仓指针/缺失目标/归档目标/NUMBER_HINT 研判） |
+
 ## 4. 交互协议
 
 1. **状态唯一来源**：本文件。任务完成/状态变化，**必须回写本文件并提交**，不得只在对话里说。
@@ -85,6 +87,19 @@
 - 本仓无顶层 README 的历史已修复；后续协作者以 README 定位声明为准，勿把本仓当产品线维护。
 
 ## 6. 完成记录
+
+- **2026-12-17（实机 go test 复核 + lint_docs 存量低风险修补）**：子代理在 bizflow 仓 main 分支工作。开工 `git fetch origin` 因 gitee 代理鉴权超时（`context deadline exceeded`）失败，本地工作区干净、HEAD 仍为上轮 `944ea1d`；未联网同步，结论基于本地状态。**Go 实测**：msys2 `go1.27.5 windows/amd64`（`C:\msys64\ucrt64\bin\go.exe`），`go test ./... -count=1` 全绿——8 个测试包（config 6 / handler 3 顶层+7 子测试 / id 7 / ledger 11 / middleware 10 / mqtt 11 / router 5 / service 43）共 **96 例顶层测试函数 PASS、0 FAIL、0 SKIP**；另 7 个包无测试文件（cmd/e2e、cmd/server、auth、db、engine、model、store）。无红需修，Go 源码未改动。模块依赖走 `goproxy.cn`，本地模块缓存已满足，未触发缺包下载。**lint_docs**：`python aicu-ss/scripts/lint_docs.py --only aicu-infra/bizflow`，初报 LINK_BROKEN 9 + REF_MISSING 9 + NUMBER_HINT 1。**已修补（低风险、目标核实存在）**：① README.md 8 条主仓 knowledge 链接相对路径多一级 `../`（`../../../aicu-ss/knowledge/...` → `../../aicu-ss/knowledge/...`），8 份教案文件逐一核实存在；② `doc/🟠-business/游戏收银-商户出口模拟与清结算方案-2026-12-15.md` 表内一处 `doc/🟠-business/第二阶段轻量见证-…协议草案.md`（`…` 缩写）补全为同目录实际文件名。复跑 lint：LINK_BROKEN 9→1、REF_MISSING 9→8。**研判后保留未改（10 项）**：
+  - LINK_BROKEN 1：`D67-云边感知可信通道-语义层与虚拟bus设计.md` → `C47-云边感知可信通道-方向提案.md`；目标在 `aicu-ss/doc/_archive-C类-2026-12/` 归档目录（冻结），不硬改。
+  - REF_MISSING 8：
+    - `P0设备鉴权链修复-H01-H02-H03-2026-12-04.md` → `doc/D68-组织剩余工作优先级建议-基于OWASP与工程实证.md`：容器内全盘检索**不存在该文件**（缺失目标，跳过）。
+    - `第二阶段轻量见证-云端哈希链校验与对账举证口协议草案.md` → `doc/08-见证链适配与路线.md`：目标在 `aicu-app-cane/doc/杖端SDK/08-见证链适配与路线.md`（跨仓指针，散文已标 cane-sdk，不改路径）。
+    - 同上 → `doc/B31-组织扩张审评-bizflow与cane两仓.md`：目标在 `aicu-ss/doc/B31-....md`（主仓权威入口，跨仓指针，散文已标"主仓"，不改）。
+    - `D67-....md` → `tests/test_percept.c` ×2：目标在 `aicu-infra/sseed/tools/ss-sim/tests/test_percept.c`（跨仓 SSeed 指针，不改）。
+    - README.md → `fw/firmware/sseed/lightapp_witness.c`：实际在 `aicu-app-cane/sdk/src/lightapp_witness.c`，散文所述目录布局已过时，跨仓指针，不改。
+    - README.md → `specs/aicu_witness_record.h`：主仓 `aicu-ss/specs/`（跨仓指针，散文已标"主仓修宪流程"，不改）。
+    - README.md → `doc/08-见证链适配与路线.md`：同 cane 跨仓指针（见上）。
+  - NUMBER_HINT 1：README「断言 20 vs 343」——**研判非矛盾**：20 是历史 T12 端到端联调（Docker 三件套，8 步 20/20）的 legacy 断言数；343 是本轮 mvp Node 10 套件口径，两者作用域/年代不同，不乱改。
+**回灌**：根 `README.md` Go 测试口径由旧记「92 例」更正为实测「8 包 96 例顶层测试函数（另含 7 子测试），2026-12-17 go1.27.5 实测」；本文件 §3 T18、§6。**边界**：未改 Go 源码、未改 specs、未改主仓 aicu-ss 与 cane/sseed 仓；未引入跨仓代码依赖；只本地 commit、未 push。
 
 - **2026-12-16（mvp 优化：run_all 汇总入口 + httpapi 路由显式表重构）**：子代理在 bizflow 仓 main 分支工作（开工前 `git fetch origin`，工作区干净、与 origin 齐平）。**做了什么**：① 新增 `mvp/tools/run_all.js`（零 npm 依赖，node 直跑）——显式登记 10 个套件并依次执行：4 个纯逻辑单测（ledger-hash-test 22 / cane-parser-test 65 / hmac-verify-test 32 / reconcile-verdict-test 72）、5 个自起服务检查（ad-check 11 / restart-check 15 / concurrency-check 14 / game-cashier-check 26 / m1-check 47）、experiment.js 39（本身只连 WS/HTTP 客户端，run_all 先起一台独立服务 8890 + 独立库 `data/experiment-runall.db`，跑完杀进程清库）。判定以套件进程退出码为准（0=PASS，非零=FAIL），断言数从输出容错解析（`n PASS / m FAIL` 或 `n passed, m failed` 两种语序）；任一非零退出 → 汇总后退出码 1。非零退出已用临时失败套件实测验证（临时脚本与 SUITES 临时条目跑完即删，仓内无残留）。② `mvp/lib/httpapi.js` 路由分发由 if/else 长链重构为三张显式路由表：门户表（token 验签，GET `/portal/:token`、POST `/portal/:token/:action`）、免签名只读表（`/health`、`/meta/schema`）、主 API 表（统一过设备鉴权）；条目 `{ method, path, handler }`，`:param` 段编译为正则，查表命中后调 handler；handler 签名 `(req, res, ctx, params, body, u)`，`ctx={device,mode,tenant}`。**等价性**：未改任何业务判定、状态码与响应字段；343 条断言全绿（与重构前基线逐条一致）。**回灌**：`mvp/README.md` 目录结构与 §八 用法/汇总表/合计口径，本文件 §3 T17、§6。**环境口径**：本机无 Go 工具链（`Get-Command go` 无结果），本轮只动 mvp Node 层，未跑 `go test ./...`；Go 侧 92 例基线沿用既有记录，未在本轮复核。**边界**：未改 Go 后端、未改 specs、未改主仓 knowledge；零新增依赖；只本地 commit、未 push。
 
